@@ -1,4 +1,5 @@
 #include "pty.h"
+#include "windows_args.h"
 #include <windows.h>
 #include <algorithm>
 #include <condition_variable>
@@ -24,20 +25,6 @@ void check(BOOL ok, const char *operation) {
         throw std::system_error(GetLastError(), std::system_category(), operation);
 }
 std::wstring wide(const std::string &text) { return std::filesystem::u8path(text).wstring(); }
-std::wstring quote(const std::wstring &arg) {
-    std::wstring result = L"\"";
-    int slash = 0;
-    for (wchar_t ch : arg) {
-        if (ch == L'\\') {
-            ++slash;
-            continue;
-        }
-        result.append(ch == L'"' ? slash * 2 + 1 : slash, L'\\');
-        slash = 0;
-        result += ch;
-    }
-    return result.append(slash * 2, L'\\') + L'"';
-}
 struct Console {
     HPCON value = nullptr;
     ~Console() { reset(); }
@@ -86,9 +73,9 @@ class WindowsPty final : public Pty {
               "attach console");
         PROCESS_INFORMATION pi{};
         auto start = [&](const std::wstring &shell) {
-            auto cmd = quote(shell);
+            auto cmd = quoteWindowsArg(shell);
             for (auto &a : l.args)
-                cmd += L" " + quote(wide(a));
+                cmd += L" " + quoteWindowsArg(wide(a));
             return CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
                                   EXTENDED_STARTUPINFO_PRESENT, nullptr,
                                   l.cwd.empty() ? nullptr : l.cwd.c_str(), &si.StartupInfo, &pi);

@@ -21,7 +21,7 @@ add_library(gui STATIC ${imgui}/imgui.cpp ${imgui}/imgui_widgets.cpp ${imgui}/im
 target_include_directories(gui PUBLIC ${imgui} ${imgui}/backends ${imgui}/misc/cpp)
 target_compile_definitions(gui PUBLIC IMGUI_USE_WCHAR32 GL_SILENCE_DEPRECATION)
 target_link_libraries(gui PUBLIC glfw OpenGL::GL)
-add_library(core STATIC src/term/screen.cpp src/app/config.cpp)
+add_library(core STATIC src/term/screen.cpp src/term/windows_args.cpp src/app/config.cpp)
 target_include_directories(core PUBLIC src)
 target_include_directories(core SYSTEM PUBLIC third_party)
 add_library(sound STATIC src/audio/audio.cpp)

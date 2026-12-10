@@ -1,5 +1,6 @@
 #include "app/config.h"
 #include "term/screen.h"
+#include "term/windows_args.h"
 #include "ui/cpu_activity.h"
 #include <iostream>
 #include <chrono>
@@ -11,8 +12,21 @@ using namespace sci;
         if (!(expr))                                                                                       \
             throw std::runtime_error("line " + std::to_string(__LINE__) + ": " #expr);                     \
     } while (false)
+static void testWindowsArguments() {
+    for (auto token : {L"cmd.exe", L"/d", L"/c", L"echo", L"ok"})
+        CHECK(quoteWindowsArg(token) == token);
+    CHECK(quoteWindowsArg(L"") == L"\"\"");
+    CHECK(quoteWindowsArg(L"one\ttwo") == L"\"one\ttwo\"");
+    CHECK(quoteWindowsArg(LR"(C:\Program Files\shell.exe)") == LR"("C:\Program Files\shell.exe")");
+    CHECK(quoteWindowsArg(LR"(C:\logs\)") == LR"(C:\logs\)");
+    CHECK(quoteWindowsArg(LR"(C:\my logs\)") == LR"("C:\my logs\\")");
+    CHECK(quoteWindowsArg(LR"(say "ok")") == LR"("say \"ok\"")");
+    CHECK(quoteWindowsArg(LR"(a\\"b)") == LR"("a\\\\\"b")");
+}
+
 int main(int argc, char **argv) try {
     CHECK(argc == 2);
+    testWindowsArguments();
     Screen s(5, 4, 2);
     s.feed("abcdef");
     CHECK(s.x == 1 && s.y == 1 && s.text(0, 0, 5) == "abcde");

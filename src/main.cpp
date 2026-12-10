@@ -31,7 +31,7 @@ static int selftest(Assets &assets) {
     Launch launch;
 #ifdef _WIN32
     launch.shell = "cmd.exe";
-    launch.args = {"/d", "/c", "echo ok"};
+    launch.args = {"/d", "/c", "echo", "ok"};
 #else
     launch.shell = "/bin/sh";
     launch.args = {"-c", "echo ok"};
