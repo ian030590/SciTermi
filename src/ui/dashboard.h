@@ -1,0 +1,56 @@
+#pragma once
+#include "app/config.h"
+#include "cpu_activity.h"
+#include "terminal.h"
+#include "audio/audio.h"
+#include "sys/stats.h"
+#include <imgui.h>
+#include <array>
+struct GLFWwindow;
+namespace sci {
+struct Fonts {
+    ImFont *ui = nullptr, *light = nullptr, *mono = nullptr, *code = nullptr;
+    void load(const Assets &, float scale);
+};
+class Dashboard {
+  public:
+    Dashboard(GLFWwindow *, Assets &, Settings, Fonts &);
+    void frame(std::span<const KeyEvent> input = {});
+    int fps() const { return settings.fps; }
+    int idleFps() const { return settings.idleFps; }
+    bool animating() const;
+    std::atomic_bool changed = true;
+
+  private:
+    GLFWwindow *window;
+    Assets &assets;
+    Settings settings, draft;
+    Fonts &fonts;
+    Audio audio;
+    Monitor monitor;
+    std::vector<std::unique_ptr<Session>> tabs;
+    int active = 0;
+    bool panelFocus = false, keyboardOpen = false;
+    bool boot, settingsOpen = false, processOpen = false, requestSettings = false, requestProcesses = false;
+    int virtualMods = 0;
+    double opened = 0, lastSound = -1;
+    std::string argsJson, error, settingsError;
+    char32_t deadKey = 0;
+    bool greekKey = false;
+    std::shared_ptr<const Snapshot> stats;
+    std::array<double, 64> receive{}, transmit{};
+    std::vector<CpuGraph> cpuGraphs;
+    size_t historyIndex = 0;
+    float columnScroll[2]{};
+    void newTab();
+    void fullscreen(bool);
+    void dialogHeading(const char *);
+    void drawSettings();
+    void drawProcesses();
+    void drawKeyboard(ImVec2, ImVec2);
+    void drawFiles(ImVec2, ImVec2);
+    void drawInstruments(ImVec2, ImVec2, bool right);
+    bool shortcuts();
+    const Theme &theme() const { return assets.themes.at(settings.theme); }
+};
+} // namespace sci

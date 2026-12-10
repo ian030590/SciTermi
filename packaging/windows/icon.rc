@@ -1,0 +1,2 @@
+#include <windows.h>
+1 ICON "@PROJECT_SOURCE_DIR@/media/icon.ico"

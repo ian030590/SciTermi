@@ -1,0 +1,100 @@
+name: Build and package
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: seanmiddleditch/gha-setup-ninja@v5
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libwayland-dev wayland-protocols libxkbcommon-dev libegl1-mesa-dev dpkg-dev xvfb xauth libgl1-mesa-dri
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y }
+          "${env:ProgramFiles(x86)}\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Configure
+        shell: bash
+        run: |
+          args=()
+          case "$RUNNER_OS" in
+            macOS) args+=('-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) ;;
+            Windows) args+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded) ;;
+          esac
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure
+      - name: Asset and PTY selftest
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) archs=$(lipo -archs build/SciTermi.app/Contents/MacOS/SciTermi)
+                   for arch in arm64 x86_64; do [[ " $archs " == *" $arch "* ]]; done
+                   build/SciTermi.app/Contents/MacOS/SciTermi --selftest ;;
+            Windows) ./build/scitermi.exe --selftest ;;
+            Linux) ./build/scitermi --selftest ;;
+          esac
+      - name: Smoke test the X11 window
+        if: runner.os == 'Linux'
+        run: |
+          status=0
+          xvfb-run -a timeout 5s ./build/scitermi || status=$?
+          test "$status" -eq 124
+      - run: cpack --config build/CPackConfig.cmake -B out
+      - name: Build AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          cmake --install build --prefix "$PWD/build/AppDir/usr"
+          curl --fail --location --retry 3 -o build/linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x build/linuxdeploy
+          export OUTPUT="$PWD/out/SciTermi-x86_64.AppImage"
+          cp media/linuxIcons/256x256.png build/scitermi.png
+          build/linuxdeploy --appdir build/AppDir --desktop-file packaging/linux/scitermi.desktop --icon-file build/scitermi.png --output appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SciTermi-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            out/*.tar.gz
+            out/*.deb
+            out/*.AppImage
+            out/*.dmg
+            out/*.zip
+            out/*.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: packages/*

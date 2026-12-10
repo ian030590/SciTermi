@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SciTermi
+Comment=Terminal and local system monitor
+Exec=scitermi
+Icon=scitermi
+Terminal=false
+Categories=System;TerminalEmulator;
