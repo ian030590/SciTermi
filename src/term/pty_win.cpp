@@ -62,6 +62,11 @@ class WindowsPty final : public Pty {
         std::vector<unsigned char> storage(bytes);
         STARTUPINFOEXW si{};
         si.StartupInfo.cb = sizeof(si);
+        // Redirected parent streams can bypass ConPTY unless the child standard handles are explicitly null.
+        si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = nullptr;
+        si.StartupInfo.hStdOutput = nullptr;
+        si.StartupInfo.hStdError = nullptr;
         si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
         check(InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &bytes), "process attributes");
         struct AttrGuard {
