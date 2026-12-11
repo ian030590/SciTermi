@@ -22,7 +22,7 @@ struct Fonts {
 };
 class Dashboard {
   public:
-    Dashboard(GLFWwindow *, Assets &, Settings, Fonts &, fs::path config = Settings::path());
+    Dashboard(GLFWwindow *, Assets &, Settings, Fonts &, fs::path config = Settings::path(), Launch initial = {});
     bool frame(std::span<const KeyEvent> input = {}, bool reusePanels = false,
                std::optional<SoundTime> focusedSince = std::nullopt);
     double floodRemaining() const { return tabs[active]->floodRemaining(); }
@@ -62,7 +62,7 @@ class Dashboard {
     ImVec2 lastPanelSize{};
     bool globeVisible = false, blinkingCursor = false;
     float columnScroll[2]{};
-    void newTab();
+    void newTab(Launch = {});
     void fullscreen(bool);
     void dialogHeading(const char *);
     void drawSettings();

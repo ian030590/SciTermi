@@ -55,7 +55,7 @@ void applyStyle(const Theme &theme) {
         s.Colors[pair.first] = ImGui::ColorConvertU32ToFloat4(pair.second);
 }
 } // namespace
-Dashboard::Dashboard(GLFWwindow *w, Assets &a, Settings s, Fonts &f, fs::path config)
+Dashboard::Dashboard(GLFWwindow *w, Assets &a, Settings s, Fonts &f, fs::path config, Launch initial)
     : window(w), assets(a), settings(std::move(s)), configFile(std::move(config)), fonts(f), monitor([this] {
           if (!changed.exchange(true))
               glfwPostEmptyEvent();
@@ -66,16 +66,25 @@ Dashboard::Dashboard(GLFWwindow *w, Assets &a, Settings s, Fonts &f, fs::path co
     if (!assets.layouts.contains(settings.keyboard))
         settings.keyboard = "en-US";
     applyStyle(theme());
-    newTab();
+#ifdef _WIN32
+    if (initial.handoff) {
+        boot = false;
+        opened = -1;
+    }
+#endif
+    newTab(std::move(initial));
     audio.configure(assets.root, settings.audio, settings.audioVolume);
     audio.play(boot ? "scan" : "panels");
-    opened = glfwGetTime();
+    if (opened >= 0)
+        opened = glfwGetTime();
 }
 bool Dashboard::animating() const { return boot || glfwGetTime() - opened < .4 || ImGui::IsAnyMouseDown(); }
-void Dashboard::newTab() {
+void Dashboard::newTab(Launch l) {
     if (tabs.size() == 5)
         return;
-    Launch l{settings.shell, settings.shellArgs, startDir(settings)};
+    l.shell = settings.shell;
+    l.args = settings.shellArgs;
+    l.cwd = startDir(settings);
     auto t = std::make_unique<Session>(l, settings.scrollback, [this] {
         if (!changed.exchange(true))
             glfwPostEmptyEvent();

@@ -6,9 +6,11 @@
 extern "C" bool sciWindowOccluded(GLFWwindow *window);
 extern "C" bool sciWindowComposing(GLFWwindow *window);
 #elif defined(_WIN32)
+#include "app/handoff_win.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <cstdio>
+#include <cstring>
 #endif
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -66,6 +68,7 @@ static int selftest(Assets &assets) {
     Launch launch;
 #ifdef _WIN32
     std::cout << "ConPTY provider: " << Pty::conptyProvider() << std::endl;
+    std::cout << "Default-terminal handoff: CLSID " << handoffClsid << std::endl;
     launch.shell = "cmd.exe";
     launch.args = {"/d", "/c", "echo", "ok"};
 #else
@@ -95,6 +98,31 @@ static int selftest(Assets &assets) {
 }
 } // namespace sci
 int main(int argc, char **argv) try {
+    struct Glfw {
+        bool initialized = false;
+        bool init() {
+            if (!initialized)
+                initialized = glfwInit() == GLFW_TRUE;
+            return initialized;
+        }
+        ~Glfw() { if (initialized) glfwTerminate(); }
+    } glfw;
+    sci::Launch initial;
+#ifdef _WIN32
+    std::optional<sci::HandoffServer> server;
+    std::unique_ptr<sci::HandoffConnection> handoff;
+    if (std::any_of(argv + 1, argv + argc, [](const char *arg) {
+            return !_stricmp(arg, "-Embedding") || !_stricmp(arg, "/Embedding");
+        })) {
+        server.emplace();
+        // Only the event queue is needed while waiting. The window and assets follow the handoff.
+        handoff = server->wait(glfw.init());
+        if (!handoff)
+            return 0;
+        initial.handoff = handoff.get();
+        argc = 1;
+    }
+#endif
     if (argc == 2 && std::string_view(argv[1]) == "--version") {
 #ifdef _WIN32
         // A GUI-subsystem executable can start at a prompt without an attached stdout.
@@ -133,11 +161,8 @@ int main(int argc, char **argv) try {
 #endif
     glfwSetErrorCallback(
         [](int code, const char *msg) { std::cerr << "GLFW " << code << ": " << msg << '\n'; });
-    if (!glfwInit())
+    if (!glfw.init())
         throw std::runtime_error("Cannot initialize the display");
-    struct Glfw {
-        ~Glfw() { glfwTerminate(); }
-    } glfw;
     if (config.empty())
         config = sci::Settings::path();
     auto settings = sci::Settings::load(config);
@@ -238,7 +263,7 @@ int main(int argc, char **argv) try {
     {
         if (!ImGui_ImplOpenGL3_CreateDeviceObjects())
             throw std::runtime_error("Cannot upload dashboard resources");
-        sci::Dashboard app(window, assets, settings, fonts, config);
+        sci::Dashboard app(window, assets, settings, fonts, config, std::move(initial));
         sci::RetainedFramebuffer retained;
         double previous = -100, nextVisual = 0, nextOutputFrame = 0;
         double inputUntil = -1;

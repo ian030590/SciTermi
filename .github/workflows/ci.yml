@@ -65,7 +65,8 @@ jobs:
                    for arch in arm64 x86_64; do [[ " $archs " == *" $arch "* ]]; done
                    build/SciTermi.app/Contents/MacOS/SciTermi --selftest ;;
             Windows) ./build/scitermi.exe --selftest | tee build/conpty-selftest.log
-                     grep -Fq 'ConPTY provider: bundled conpty.dll / OpenConsole.exe' build/conpty-selftest.log ;;
+                     grep -Fq 'ConPTY provider: bundled conpty.dll / OpenConsole.exe' build/conpty-selftest.log
+                     grep -Fq 'Default-terminal handoff: CLSID {9A1C56FA-5F3F-471C-9DF6-6811F26C198B}' build/conpty-selftest.log ;;
             Linux) ./build/scitermi --selftest ;;
           esac
       - name: Smoke test the X11 window
@@ -75,6 +76,67 @@ jobs:
           xvfb-run -a timeout 5s ./build/scitermi || status=$?
           test "$status" -eq 124
       - run: cpack --config build/CPackConfig.cmake -B out
+      - name: Build signed Windows MSIX
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $line = Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(\d+\.\d+\.\d+)$'
+          $numeric = $line.Matches[0].Groups[1].Value
+          $version = "$numeric.$([long]$env:GITHUB_RUN_NUMBER % 65535)"
+          $label = (& .\build\scitermi.exe --version | Out-String).Trim()
+          cmake --install build --prefix build/msix-install
+          if ($LASTEXITCODE) { throw "cmake --install failed ($LASTEXITCODE)" }
+          ./packaging/windows/msix/build_msix.ps1 -InstallDir build/msix-install -Version $version -Label $label -OutDir out
+          Copy-Item packaging/windows/msix/Install-SciTermi.ps1 out/
+      - name: Verify installed MSIX and default-terminal extensions
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $cer = Get-Item out/*.cer
+          Import-Certificate -FilePath $cer.FullName -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Add-AppxPackage -Path (Get-Item out/*.msix).FullName
+          $package = Get-AppxPackage -Name SciTermi
+          if (!$package) { throw 'SciTermi package missing after installation' }
+          $manifest = Get-AppxPackageManifest -Package $package.PackageFullName
+          $ns = [Xml.XmlNamespaceManager]::new($manifest.NameTable)
+          $ns.AddNamespace('uap3', 'http://schemas.microsoft.com/appx/manifest/uap/windows10/3')
+          foreach ($name in 'com.microsoft.windows.console.host', 'com.microsoft.windows.terminal.host') {
+            if (!$manifest.SelectSingleNode("//uap3:AppExtension[@Name='$name']", $ns)) { throw "Missing $name" }
+            Write-Host "Installed $name in $($package.PackageFullName)"
+          }
+      - name: Probe console delegation on the Windows runner
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $key = 'HKCU:\Console\%%Startup'
+          $client = $null
+          $package = Get-AppxPackage -Name SciTermi
+          function Find-Handoff {
+            Get-CimInstance Win32_Process -Filter "Name = 'scitermi.exe'" |
+              Where-Object { $_.CommandLine -match '(?i)-Embedding' }
+          }
+          try {
+            if (!(Test-Path $key)) { New-Item $key -Force | Out-Null }
+            New-ItemProperty $key DelegationConsole -PropertyType String -Value '{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}' -Force | Out-Null
+            New-ItemProperty $key DelegationTerminal -PropertyType String -Value '{9A1C56FA-5F3F-471C-9DF6-6811F26C198B}' -Force | Out-Null
+            $client = Start-Process cmd.exe -ArgumentList '/c','ping -n 8 127.0.0.1 >nul' -PassThru
+            $deadline = [datetime]::UtcNow.AddSeconds(20)
+            do {
+              $handoff = Find-Handoff
+              if ($handoff) { break }
+              Start-Sleep -Milliseconds 250
+            } while ([datetime]::UtcNow -lt $deadline)
+            if (!$handoff) { throw 'Delegation probe saw no scitermi.exe -Embedding within 20 seconds.' }
+            Write-Host "Delegation launched scitermi.exe -Embedding (PID $($handoff.ProcessId))."
+          } finally {
+            Remove-ItemProperty $key -Name DelegationConsole,DelegationTerminal -ErrorAction SilentlyContinue
+            if ($client -and !$client.HasExited) { Stop-Process -InputObject $client -Force -ErrorAction SilentlyContinue }
+            Find-Handoff | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Remove-AppxPackage -Package $package.PackageFullName
+            $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new((Get-Item out/*.cer).FullName)
+            Remove-Item "Cert:\LocalMachine\TrustedPeople\$($cert.Thumbprint)"
+          }
       - name: Build AppImage
         if: runner.os == 'Linux'
         shell: bash
@@ -99,6 +161,9 @@ jobs:
             out/*.dmg
             out/*.zip
             out/*.exe
+            out/*.msix
+            out/*.cer
+            out/Install-SciTermi.ps1
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

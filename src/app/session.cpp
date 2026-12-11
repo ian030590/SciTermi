@@ -1,4 +1,7 @@
 #include "session.h"
+#ifdef _WIN32
+#include "handoff_win.h"
+#endif
 #include <algorithm>
 #include <chrono>
 namespace sci {
@@ -12,6 +15,10 @@ double Session::floodRemaining() const {
 }
 Session::Session(const Launch &launch, int history, const std::function<void()> &wake)
     : screen(launch.cols, launch.rows, history), directory(launch.cwd) {
+#ifdef _WIN32
+    if (launch.handoff)
+        screen.title = std::move(launch.handoff->title);
+#endif
     auto child = Pty::open(
         launch,
         [this, wake, batches = 0, lastProbe = int64_t{-1}](auto bytes) mutable {
@@ -78,8 +85,14 @@ OutputEvents Session::takeOutputEvents() {
 void Session::fit(int w, int h) {
     {
         std::lock_guard guard(mutex);
-        if (screen.cols() == w && screen.rows() == h)
+        if (screen.cols() == w && screen.rows() == h) {
+#ifdef _WIN32
+            // A handoff still needs its first measured size, even when it matches the default grid.
+            if (!view.cols)
+                pty->resize(w, h);
+#endif
             return;
+        }
         screen.resize(w, h);
         snapshotDirty = true;
         dragging = false;

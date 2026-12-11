@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap3 desktop com rescap">
+  <Identity Name="SciTermi" Publisher="@PUBLISHER@" Version="@VERSION@" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>SciTermi</DisplayName>
+    <PublisherDisplayName>SciTermi contributors</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+  <Applications>
+    <Application Id="SciTermi" Executable="scitermi.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="SciTermi" Description="SciTermi @LABEL@ terminal and system monitor"
+                          BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="scitermi.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="scitermi.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension Name="com.microsoft.windows.console.host" Id="OpenConsole" DisplayName="OpenConsole"
+                             Description="Microsoft console host" PublicFolder="licenses">
+            <uap3:Properties><Clsid>{2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69}</Clsid></uap3:Properties>
+          </uap3:AppExtension>
+        </uap3:Extension>
+        <uap3:Extension Category="windows.appExtension">
+          <uap3:AppExtension Name="com.microsoft.windows.terminal.host" Id="SciTermi" DisplayName="SciTermi"
+                             Description="SciTermi terminal host" PublicFolder="licenses">
+            <uap3:Properties><Clsid>{9A1C56FA-5F3F-471C-9DF6-6811F26C198B}</Clsid></uap3:Properties>
+          </uap3:AppExtension>
+        </uap3:Extension>
+        <com:Extension Category="windows.comInterface">
+          <com:ComInterface>
+            <com:ProxyStub Id="6ADC3D17-54D3-41B9-A793-03826E1F921B" DisplayName="SciTermi handoff proxy" Path="SciTermiHandoffProxy.dll" />
+            <com:Interface Id="E686C757-9A35-4A1C-B3CE-0BCC8B5C69F4" ProxyStubClsid="6ADC3D17-54D3-41B9-A793-03826E1F921B" />
+            <com:Interface Id="6F23DA90-15C5-4203-9DB0-64E73F1B1B00" ProxyStubClsid="6ADC3D17-54D3-41B9-A793-03826E1F921B" />
+            <com:Interface Id="746E6BC0-AB05-4E38-AB14-71E86763141F" ProxyStubClsid="6ADC3D17-54D3-41B9-A793-03826E1F921B" />
+            <com:Interface Id="59D55CCE-FC8A-48B4-ACE8-0A9286C6557F" ProxyStubClsid="6ADC3D17-54D3-41B9-A793-03826E1F921B" />
+            <com:Interface Id="AA6B364F-4A50-4176-9002-0AE755E7B5EF" ProxyStubClsid="6ADC3D17-54D3-41B9-A793-03826E1F921B" />
+          </com:ComInterface>
+        </com:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer DisplayName="OpenConsole" Executable="OpenConsole.exe">
+              <com:Class Id="2EACA947-7F5F-4CFA-BA87-8F7FBEEFBE69" />
+            </com:ExeServer>
+            <com:ExeServer DisplayName="SciTermi" Executable="scitermi.exe">
+              <com:Class Id="9A1C56FA-5F3F-471C-9DF6-6811F26C198B" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
