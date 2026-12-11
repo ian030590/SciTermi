@@ -9,9 +9,6 @@
 namespace sci {
 struct Launch {
     std::string shell;
-#ifdef _WIN32
-    static const char *conptyProvider();
-#endif
     std::vector<std::string> args;
     std::filesystem::path cwd;
     int cols = 80, rows = 24;
@@ -25,5 +22,8 @@ class Pty {
     virtual int pid() const = 0;
     std::string shell;
     static std::unique_ptr<Pty> open(const Launch &, Output, std::function<void()> finished);
+#ifdef _WIN32
+    static const char *conptyProvider();
+#endif
 };
 } // namespace sci
