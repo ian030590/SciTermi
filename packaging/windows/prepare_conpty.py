@@ -7,11 +7,12 @@ from http.client import IncompleteRead
 import io
 import json
 from pathlib import Path, PurePosixPath
-import re
+from shutil import copyfile
 import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
@@ -59,8 +60,17 @@ def stage(package, expected, dest):
         raise ValueError("ConPTY package differs from NuGet's SHA512")
     print(f"Verified {NAME} {VERSION} SHA512 {digest.decode()}")
     binaries = {}
-    notices = {}
     with ZipFile(io.BytesIO(package)) as archive:
+        manifests = [m for m in archive.infolist() if m.filename.lower().endswith(".nuspec")]
+        if len(manifests) != 1:
+            raise ValueError("Expected one ConPTY nuspec in the package")
+        manifest = ElementTree.fromstring(archive.read(manifests[0]))
+        namespace, _, root = manifest.tag.rpartition("}")
+        namespaces = {"": namespace[1:]} if namespace else None
+        licenses = manifest.findall("metadata/license", namespaces) if root == "package" else []
+        if (len(licenses) != 1 or licenses[0].get("type") != "expression"
+                or licenses[0].text != "MIT" or len(licenses[0])):
+            raise ValueError('ConPTY nuspec must declare <license type="expression">MIT</license>')
         for member in archive.infolist():
             if member.is_dir():
                 continue
@@ -74,19 +84,14 @@ def stage(package, expected, dest):
                         raise ValueError(f"Multiple different x64 copies of {target}")
                     binaries[target] = data
                     print(f"x64 {member.filename}")
-            elif re.search(r"(?:^|[._ -])(licen[cs]es?|(?:third[._ -]?party[._ -]?)?notices?)(?:[._ -]|$)", name, re.I):
-                data = archive.read(member)
-                if name in notices and notices[name] != data:
-                    name = hashlib.sha256(data).hexdigest()[:12] + "-" + name
-                notices[name] = data
-    if len(binaries) != 2 or not notices:
-        raise ValueError(f"Incomplete ConPTY package: x64 files {list(binaries)}, licences {list(notices)}")
+    if len(binaries) != 2:
+        raise ValueError(f"Incomplete ConPTY package: x64 files {list(binaries)}")
     notice_dir = dest / "licenses" / "ConPTY"
     notice_dir.mkdir(parents=True, exist_ok=True)
+    notice = Path(__file__).with_name("ConPTY-LICENSE.txt")
+    copyfile(notice, notice_dir / notice.name)
     for name, data in binaries.items():
         (dest / name).write_bytes(data)
-    for name, data in notices.items():
-        (notice_dir / name).write_bytes(data)
 
 
 if __name__ == "__main__":

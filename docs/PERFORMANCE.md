@@ -6,20 +6,20 @@ The reference run used an unlocked Apple M1 Mac mini with 8 GB of RAM and a 1920
 
 | Scenario | Terminal.app 2.14 | SciTermi | Limit for this run | Result |
 |---|---:|---:|---:|---|
-| Focused idle CPU (%) | 0.00 | 1.06 | 2.00 | PASS |
-| Unfocused idle CPU (%) | — | 0.67 | 1.00 | PASS |
-| Iconified idle CPU (%) | — | 0.31 | 0.50 | PASS |
-| Interactive `top -s 1` CPU (%) | 0.26 | 1.38 | 3.00 | PASS |
-| Three-million-line flood (s) | 4.23 | 4.55 | 4.65 | PASS |
-| Flood CPU (%) | 81.25 | 69.73 | 100.00 | PASS |
-| Idle footprint (MiB) | 227.66 | 79.83 | 80.00 | PASS |
-| After-flood footprint (MiB) | 277.11 | 83.02 | 125.00 | PASS |
+| Focused idle CPU (%) | 0.08 | 0.98 | 2.00 | PASS |
+| Unfocused idle CPU (%) | — | 0.68 | 1.00 | PASS |
+| Iconified idle CPU (%) | — | 0.28 | 0.50 | PASS |
+| Interactive `top -s 1` CPU (%) | 0.24 | 1.40 | 3.00 | PASS |
+| Three-million-line flood (s) | 4.25 | 4.58 | 4.67 | PASS |
+| Flood CPU (%) | 81.40 | 69.85 | 100.00 | PASS |
+| Idle footprint (MiB) | 293.84 | 79.56 | 80.00 | PASS |
+| After-flood footprint (MiB) | 345.19 | 82.36 | 125.00 | PASS |
 
 CPU is the phase mean as a percentage of one core. The 2.00% focused and 1.00% unfocused limits account for the live dashboard and were set against an earlier unlocked Terminal.app focused reading of 1.77%. The 0.50% iconified limit covers the sampler while drawing is suspended. The 3.00% TUI limit covers terminal and dashboard updates together. Flood time may exceed the paired Terminal.app time by up to 10% to accommodate run-to-run noise. The flood CPU limit is one core.
 
-Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 223.27 MiB before this workload. Its additional footprint was approximately 4.39 MiB idle and 53.84 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
+Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 289.39 MiB before this workload. Its additional footprint was approximately 4.45 MiB idle and 55.80 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
 
-This unlocked run includes the unfocused redraw change and predates the PTY batching and terminal snapshot changes.
+This unlocked run includes PTY batching, terminal snapshots and the unfocused redraw change.
 
 ## Headless component measurements
 
