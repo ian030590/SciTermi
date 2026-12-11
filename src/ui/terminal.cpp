@@ -137,7 +137,8 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
     auto *d = ImGui::GetWindowDrawList();
     auto cw = font->CalcTextSizeA(size, 1000, 0, "M").x;
     int w = std::clamp(int(extent.x / cw), 1, 1000), h = std::clamp(int(extent.y / size), 1, 500);
-    t.fit(w, h);
+    if (w != t.view.cols || h != int(t.view.rows.size()))
+        t.fit(w, h);
     bool over = ImGui::IsMouseHoveringRect(pos, {pos.x + extent.x, pos.y + extent.y});
     bool handleMouse = input && (over || t.dragging || t.mouseCaptured);
     t.snapshot(handleMouse ? int(io.MouseWheel * 3) : 0, io.KeyShift);
@@ -175,7 +176,8 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
         }
     }
     d->PushClipRect(pos, {pos.x + extent.x, pos.y + extent.y}, true);
-    d->AddRectFilled(pos, {pos.x + extent.x, pos.y + extent.y}, colour(theme.bg));
+    if (theme.bg != theme.panel)
+        d->AddRectFilled(pos, {pos.x + extent.x, pos.y + extent.y}, colour(theme.bg));
     auto [a, b] = std::minmax(s.anchor, s.focus);
     bool selected = s.selected();
     static thread_local std::string run;

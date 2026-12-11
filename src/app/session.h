@@ -23,6 +23,7 @@ struct Session {
     void send(std::string_view);
     void fit(int cols, int rows);
     void snapshot(int wheelLines, bool localMouse);
+    double floodRemaining() const;
     TerminalSnapshot view;
     std::mutex mutex;
     Screen screen;
@@ -35,6 +36,7 @@ struct Session {
 
   private:
     bool snapshotDirty = true;
+    std::atomic<int64_t> floodUntilMs{0};
     void flushReplies();
 };
 } // namespace sci

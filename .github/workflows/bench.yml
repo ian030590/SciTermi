@@ -25,6 +25,22 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DSCITERMI_CONPTY_DIR=build/conpty
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel
+      - name: Check benchmark Release flags
+        run: |
+          $compile = ninja -C build -t commands -s CMakeFiles/scitermi.dir/src/main.cpp.obj
+          $link = ninja -C build -t commands -s scitermi.exe
+          Write-Host $compile
+          Write-Host $link
+          if ($compile -notmatch '[-/]O2\b' -or $compile -notmatch '[-/]GL\b' -or
+              $compile -notmatch '[-/]DNDEBUG\b' -or $compile -match '[-/]RTC\w*\b' -or
+              $link -notmatch '[-/]LTCG\b') { throw "Unexpected scitermi Release flags" }
+          Set-Location build
+          '#include <vector>', 'static_assert(_ITERATOR_DEBUG_LEVEL == 0, "iterator debugging enabled");' |
+            Set-Content -Encoding ascii check-iterators.h
+          Set-Content -Encoding ascii check-iterators.cmd "@$compile"
+          $env:_CL_ = "$env:_CL_ /FIcheck-iterators.h /Focheck-iterators.obj"
+          cmd.exe /d /c check-iterators.cmd
+          if ($LASTEXITCODE) { throw "Release iterator-level check failed" }
       - name: Prepare portable Windows Terminal and software OpenGL
         run: |
           $ErrorActionPreference = 'Stop'

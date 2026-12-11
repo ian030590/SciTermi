@@ -141,7 +141,20 @@ bool Dashboard::shortcuts() {
         return false;
     return true;
 }
-void Dashboard::frame(std::span<const KeyEvent> input) {
+void Dashboard::drawTerminalBody(Session &tab, const Rect &r) {
+    auto &th = theme();
+    Canvas c(th, fonts);
+    blinkingCursor = terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
+                                  {r.x + 6, r.y + 42}, {r.w - 12, r.h - 48},
+                                  !settingsOpen && !processOpen && !keyboardOpen && error.empty());
+    std::string_view title = tab.view.title;
+    if (title.empty())
+        title = tab.ended ? "Shell exited" : "Shell";
+    c.d->PushClipRect({r.x + 6, r.y + 22}, {r.x + r.w - 6, r.y + 41}, true);
+    c.text(r.x + 7, r.y + 23, 13, title, th.fg);
+    c.d->PopClipRect();
+}
+bool Dashboard::frame(std::span<const KeyEvent> input, bool reusePanels) {
     auto &io = ImGui::GetIO();
     auto size = io.DisplaySize;
     auto time = glfwGetTime();
@@ -152,13 +165,13 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
     ImGui::Begin("SciTermi", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse |
-                     ImGuiWindowFlags_NoScrollbar);
+                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
     ImGui::PopStyleVar(2);
     Canvas c(theme(), fonts);
     auto &th = theme();
-    c.d->AddRectFilled({0, 0}, size, colour(th.black));
     bool bootFrame = boot;
     if (boot) {
+        c.d->AddRectFilled({0, 0}, size, colour(th.black));
         bool skip = !io.InputQueueCharacters.empty();
         for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END && !skip; ++k)
             skip = ImGui::IsKeyPressed(ImGuiKey(k), false);
@@ -179,7 +192,7 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
                 c.text((size.x - width) / 2, size.y * .43f, fontSize, "SciTermi", th.accent, fonts.light);
             }
             ImGui::End();
-            return;
+            return false;
         }
     }
     bool consumed = true;
@@ -191,15 +204,20 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
     auto &tab = *tabs[active];
     monitor.watch(tab.pty->pid(), tab.directory, settings.statsInterval);
     auto next = monitor.latest();
-    if (next != stats) {
+    bool statsTick = next != stats;
+    if (statsTick) {
         stats = next;
         receive[historyIndex % receive.size()] = stats->rxRate;
         transmit[historyIndex % transmit.size()] = stats->txRate;
         sampleCpuGraphs(cpuGraphs, stats->cores, historyIndex);
         ++historyIndex;
     }
+    bool tabExited = false;
     for (auto &t : tabs) {
-        if (t->dirty.exchange(false) && t.get() == &tab && time - lastSound > .18) {
+        if (!t->dirty.exchange(false))
+            continue;
+        tabExited |= t->ended.load();
+        if (t.get() == &tab && time - lastSound > .18) {
             audio.play("stdout");
             lastSound = time;
         }
@@ -214,6 +232,26 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
     bool hide = settings.hideKeyboard || th.layout == Layout::NoKeyboard;
     bool focus = th.layout == Layout::Focus, adjacent = th.layout == Layout::AdjacentMonitors;
     float split = hide ? size.y * .79f : size.y * .68f;
+    Rect terminal{adjacent ? 2 * side + gap : side + gap, top, size.x - 2 * (side + gap),
+                  (focus ? size.y - gap : split) - top};
+    if (reusePanels && !bootFrame && input.empty() && !consumed && !tabExited && !statsTick &&
+        !panelFocus && !animating() && !requestSettings && !requestProcesses &&
+        size.x == lastPanelSize.x && size.y == lastPanelSize.y && clockSecond == std::time(nullptr) &&
+        (!globeVisible || globeTick == std::floor(time * std::min(2, settings.idleFps)))) {
+        ImVec2 lo{terminal.x + 6, terminal.y + 22}, hi{terminal.x + terminal.w - 6, terminal.y + terminal.h - 6};
+        c.d->PushClipRect(lo, hi, true);
+        // The GL scissor rounds fractional edges to pixels. Clear its entire area before blending scanlines.
+        c.d->AddRectFilled({lo.x - 2, lo.y - 2}, {hi.x + 2, hi.y + 2}, colour(th.panel));
+        drawTerminalBody(tab, terminal);
+        if (settings.scanlines)
+            for (float y = 4 * std::floor((lo.y - 1) / 4); y <= hi.y + 1; y += 4)
+                c.d->AddLine({0, y}, {size.x, y}, IM_COL32(0, 0, 0, 20));
+        c.d->PopClipRect();
+        ImGui::End();
+        return true;
+    }
+    lastPanelSize = size;
+    c.d->AddRectFilled({0, 0}, size, colour(th.black));
     c.text(10, 3, 25, "SciTermi", th.accent, fonts.light);
     c.d->AddLine({117, 17}, {size.x - 112, 17}, colour(th.accent, 100));
     Rect set{size.x - 100, 4, 92, 25};
@@ -222,8 +260,6 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
         requestSettings = true;
     drawInstruments({gap, top}, {side - gap, split - top}, false);
     drawInstruments({adjacent ? side + gap : size.x - side, top}, {side - gap, split - top}, true);
-    Rect terminal{adjacent ? 2 * side + gap : side + gap, top, size.x - 2 * (side + gap),
-                  (focus ? size.y - gap : split) - top};
     c.frame(terminal, "TERMINAL");
     float tabWidth = std::min(95.f, (terminal.w - 84) / 6);
     for (size_t i = 0; i < tabs.size(); ++i) {
@@ -247,18 +283,7 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
             }
         }
     }
-    blinkingCursor = terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
-                 {terminal.x + 6, top + 42}, {terminal.w - 12, terminal.h - 48},
-                 !settingsOpen && !processOpen && !keyboardOpen && error.empty());
-    {
-        std::string_view title = tab.view.title;
-        if (title.empty())
-            title = tab.ended ? "Shell exited" : "Shell";
-        c.d->PushClipRect({terminal.x + 6, terminal.y + 22}, {terminal.x + terminal.w - 6, terminal.y + 41},
-                          true);
-        c.text(terminal.x + 7, terminal.y + 23, 13, title, th.fg);
-        c.d->PopClipRect();
-    }
+    drawTerminalBody(tab, terminal);
     float lower = split + gap, fileWidth = hide ? size.x - 2 * gap : size.x * .41f - gap;
     if (focus)
         fileWidth = side - gap;
@@ -323,6 +348,7 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
         }
     }
     ImGui::End();
+    return false;
 }
 
 void Dashboard::dialogHeading(const char *title) {

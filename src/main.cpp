@@ -1,4 +1,5 @@
 #include "ui/dashboard.h"
+#include "ui/retained_framebuffer.h"
 #include <GLFW/glfw3.h>
 #ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
@@ -191,7 +192,10 @@ int main(int argc, char **argv) try {
         io.Fonts->ClearTexData();
         io.Fonts->ClearInputData();
         sci::Dashboard app(window, assets, settings, fonts, config);
+        sci::RetainedFramebuffer retained;
         double previous = -100, nextVisual = 0, nextOutputFrame = 0;
+        double inputUntil = -1;
+        bool singleDrawList = false;
         while (!glfwWindowShouldClose(window)) {
             glfwPollEvents();
             if (glfwWindowShouldClose(window))
@@ -205,6 +209,7 @@ int main(int argc, char **argv) try {
             }
 #endif
             if (hidden || (!input.focused && !input.dirty && !app.changed.load())) {
+                retained.reset();
                 if (soundPlaying)
                     glfwWaitEventsTimeout(.25);
                 else if (hidden && !input.iconified)
@@ -214,11 +219,24 @@ int main(int argc, char **argv) try {
                 continue;
             }
             double now = glfwGetTime();
+            double floodRemaining = app.floodRemaining();
+            if (input.dirty)
+                inputUntil = now + .1;
+            bool animating = app.animating();
+            bool interactive = now < inputUntil || animating;
             double deadline = previous + app.statsInterval();
             if (input.focused) {
                 deadline = previous + 1. / app.fps();
-                if (!input.dirty && !app.animating())
-                    deadline = std::max(deadline, app.changed.load() ? nextOutputFrame : nextVisual);
+                if (!input.dirty && !animating) {
+                    double next = app.changed.load() ? (interactive ? now : nextOutputFrame) : nextVisual;
+                    if (floodRemaining > 0)
+                        next = std::min(next, now + floodRemaining);
+                    else if (retained.active())
+                        next = now;
+                    deadline = std::max(deadline, next);
+                    if (floodRemaining > 0 && !interactive)
+                        deadline = std::max(deadline, previous + 1. / 20);
+                }
             }
             if (now < deadline) {
                 glfwWaitEventsTimeout(deadline - now);
@@ -244,16 +262,25 @@ int main(int argc, char **argv) try {
                 }
             }
             ImGui::NewFrame();
-            app.frame(input.keys);
+            glfwGetFramebufferSize(window, &fw, &fh);
+            bool reusePanels = false;
+            if (floodRemaining > 0 && input.focused && !interactive)
+                reusePanels = retained.begin(fw, fh) && singleDrawList;
+            else
+                retained.reset();
+            bool terminalOnly = app.frame(input.keys, reusePanels);
             int ticks = app.visualTicks();
             nextVisual = (std::floor(now * ticks) + 1) / ticks;
             input.keys.clear();
             ImGui::Render();
-            glfwGetFramebufferSize(window, &fw, &fh);
+            singleDrawList = ImGui::GetDrawData()->CmdListsCount == 1;
             glViewport(0, 0, fw, fh);
-            glClearColor(0, 0, 0, 1);
-            glClear(GL_COLOR_BUFFER_BIT);
+            if (!terminalOnly) {
+                glClearColor(0, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            retained.present();
             glfwSwapBuffers(window);
             double presented = glfwGetTime();
             double frameTime = presented - previous;

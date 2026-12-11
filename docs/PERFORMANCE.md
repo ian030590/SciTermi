@@ -99,6 +99,20 @@ Each manual run compares SciTermi with Windows Terminal on the same VM. The floo
 | Top CPU | 4× | 5.57× FAIL |
 | Idle private memory | 3× | 2.53× PASS |
 
+### Windows results after bundling ConPTY
+
+On the four-vCPU runner, the selftest selected the bundled `conpty.dll` and `OpenConsole.exe`. Flood time fell from 22.89 s to 2.03 s. It exceeded this run's 1.73 s limit by 0.30 s. The table uses the paired Windows Terminal measurements from that run.
+
+| Metric | Windows Terminal | SciTermi | Result |
+|---|---:|---:|---|
+| Flood wall time | 1.16 s | 2.03 s | FAIL |
+| Flood peak private memory | 47.3 MiB | 102.1 MiB | PASS |
+| Idle CPU | 4.76% | 12.72% | PASS |
+| Top CPU | 5.98% | 16.49% | PASS |
+| Idle private memory | 35.3 MiB | 95.5 MiB | PASS |
+
+These measurements precede the 20 Hz output cap. During sustained output, SciTermi retains the dashboard in an RGBA8 framebuffer (7.9 MiB at 1920 × 1080) and redraws the terminal interior between clock, globe and stats ticks. Input requests a full frame at the configured frame rate. The cap expires within 100 ms of the last qualifying burst, and the next full frame releases the framebuffer. The next Windows run will measure the effect with Mesa's default thread count.
+
 ## Headless CI gate
 
 ```sh

@@ -9,6 +9,7 @@
 #include <ctime>
 struct GLFWwindow;
 namespace sci {
+struct Rect;
 struct Fonts {
     ImFont *ui = nullptr, *light = nullptr, *mono = nullptr, *code = nullptr;
     void load(const Assets &, float scale);
@@ -16,7 +17,8 @@ struct Fonts {
 class Dashboard {
   public:
     Dashboard(GLFWwindow *, Assets &, Settings, Fonts &, fs::path config = Settings::path());
-    void frame(std::span<const KeyEvent> input = {});
+    bool frame(std::span<const KeyEvent> input = {}, bool reusePanels = false);
+    double floodRemaining() const { return tabs[active]->floodRemaining(); }
     int fps() const { return settings.fps; }
     int visualTicks() const { return blinkingCursor || (globeVisible && settings.idleFps >= 2) ? 2 : 1; }
     bool animating() const;
@@ -49,12 +51,14 @@ class Dashboard {
     size_t historyIndex = 0;
     std::vector<Point> projectedGlobe;
     double globeTick = -1;
+    ImVec2 lastPanelSize{};
     bool globeVisible = false, blinkingCursor = false;
     float columnScroll[2]{};
     void newTab();
     void fullscreen(bool);
     void dialogHeading(const char *);
     void drawSettings();
+    void drawTerminalBody(Session &, const Rect &);
     void drawProcesses();
     void drawKeyboard(ImVec2, ImVec2);
     void drawFiles(ImVec2, ImVec2);

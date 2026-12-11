@@ -1,18 +1,38 @@
 #include "session.h"
 #include <algorithm>
+#include <chrono>
 namespace sci {
+static int64_t monotonicMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+double Session::floodRemaining() const {
+    const auto until = floodUntilMs.load(std::memory_order_relaxed);
+    return until ? .001 * std::max<int64_t>(0, until - monotonicMs()) : 0.;
+}
 Session::Session(const Launch &launch, int history, const std::function<void()> &wake)
     : screen(launch.cols, launch.rows, history), directory(launch.cwd) {
     auto child = Pty::open(
         launch,
-        [this, wake](auto bytes) {
+        [this, wake, batches = 0, lastProbe = int64_t{-1}](auto bytes) mutable {
             {
                 std::lock_guard guard(mutex);
                 screen.feed(bytes);
                 snapshotDirty = true;
                 flushReplies();
             }
-            if (!dirty.exchange(true))
+            bool firstInFrame = !dirty.load(std::memory_order_relaxed) && !dirty.exchange(true);
+            // A ConPTY host can send frequent small screen updates even during a large flood.
+            ++batches;
+            if (firstInFrame || batches == 4) {
+                const auto now = monotonicMs();
+                const int windowMs = batches > 1 || bytes.size() >= 4096 ? 100 : 40;
+                if (lastProbe >= 0 && now - lastProbe < windowMs)
+                    floodUntilMs.store(now + 100, std::memory_order_relaxed);
+                lastProbe = now;
+                batches = 0;
+            }
+            if (firstInFrame)
                 wake();
         },
         [this, wake] {

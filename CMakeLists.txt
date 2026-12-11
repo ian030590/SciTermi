@@ -44,7 +44,7 @@ else()
   set(platform src/term/pty_posix.cpp src/sys/stats_linux.cpp)
   set(libs util ${CMAKE_DL_LIBS} m)
 endif()
-add_executable(scitermi MACOSX_BUNDLE src/main.cpp src/app/session.cpp src/ui/dashboard.cpp src/ui/terminal.cpp src/ui/fonts.cpp src/ui/panels.cpp src/ui/keyboard.cpp
+add_executable(scitermi MACOSX_BUNDLE src/main.cpp src/app/session.cpp src/ui/dashboard.cpp src/ui/terminal.cpp src/ui/fonts.cpp src/ui/panels.cpp src/ui/keyboard.cpp src/ui/retained_framebuffer.cpp
   src/sys/stats.cpp ${platform})
 target_link_libraries(scitermi PRIVATE core sound gui Threads::Threads ${libs})
 include(CheckIPOSupported)
