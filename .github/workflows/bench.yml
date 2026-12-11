@@ -66,4 +66,5 @@ jobs:
             build/bench/results/results.json
             build/bench/results/results.md
             build/bench/results/*/error
+            build/bench/results/*/process-tree.txt
           if-no-files-found: warn

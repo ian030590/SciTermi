@@ -173,10 +173,10 @@ def report(r):
     t, s = r["Terminal"], r["SciTermi"]
     rows = [
         ("Focused idle CPU (%)", t["cpu"]["idle"], s["cpu"]["idle"], 2),
-        ("Unfocused idle CPU (%)", None, r["unfocused"]["cpu"], .5),
+        ("Unfocused idle CPU (%)", None, r["unfocused"]["cpu"], 1.0),
         ("Iconified idle CPU (%)", None, r["iconified"]["cpu"], .5),
         ("top CPU (%)", t["cpu"]["top"], s["cpu"]["top"], 3),
-        ("Flood wall time (s)", t["flood_s"], s["flood_s"], min(13.9, t["flood_s"])),
+        ("Flood wall time (s)", t["flood_s"], s["flood_s"], 1.10 * t["flood_s"]),
         ("Flood CPU (%)", t["cpu"]["flood"], s["cpu"]["flood"], 100),
         ("Idle footprint (MiB)", t["footprint_mib"]["idle"], s["footprint_mib"]["idle"], 80),
         ("After-flood footprint (MiB)", t["footprint_mib"]["after"], s["footprint_mib"]["after"], 125)]

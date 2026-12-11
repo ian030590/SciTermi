@@ -7,8 +7,6 @@ param(
     [int]$TimeoutSeconds = 900
 )
 $ErrorActionPreference = 'Stop'
-$WindowsTerminal = (Resolve-Path $WindowsTerminal).Path
-$SciTermi = (Resolve-Path $SciTermi).Path
 $root = (New-Item -Type Directory -Path $OutputDir).FullName
 $workload = Join-Path $root WindowsWorkload.exe
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -31,19 +29,75 @@ function Start-Client($exe, $arguments) {
     return [Diagnostics.Process]::Start($info)
 }
 
-# Keep handles for exited descendants so their final CPU time survives between samples.
-function Get-TreeSample($clientId, $workId, $hostId, $tracked) {
-    $processes = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)
+function Get-TreeIds($processes, [int]$rootId) {
     $members = [Collections.Generic.HashSet[int]]::new()
-    foreach ($id in @($clientId, $workId, $hostId)) {
-        if ($id -gt 0) { [void]$members.Add($id) }
-    }
+    if ($rootId -gt 0) { [void]$members.Add($rootId) }
     do {
         $before = $members.Count
         foreach ($p in $processes) {
             if ($members.Contains([int]$p.ParentProcessId)) { [void]$members.Add([int]$p.ProcessId) }
         }
     } while ($before -ne $members.Count)
+    return ,$members
+}
+
+function Get-ParentChain($processes, [int]$id) {
+    $byId = @{}
+    foreach ($p in $processes) { $byId[[int]$p.ProcessId] = $p }
+    $seen = [Collections.Generic.HashSet[int]]::new()
+    while ($id -gt 0 -and $byId.ContainsKey($id) -and $seen.Add($id)) {
+        $p = $byId[$id]
+        $p
+        $id = [int]$p.ParentProcessId
+    }
+}
+
+function Find-ConsoleHost($processes, $chain, [int]$clientId, [int]$workId, [int]$ownerId) {
+    if ($chain.ProcessId -notcontains $clientId) {
+        throw "Workload PID $workId is outside the process tree of GUI PID $clientId. Check the launcher's handoff."
+    }
+    $tree = Get-TreeIds $processes $clientId
+    $workTree = Get-TreeIds $processes $workId
+    # CreatePseudoConsole may make the host and the workload siblings under the GUI.
+    $treeHosts = @($processes | Where-Object {
+        $_.Name -in 'OpenConsole.exe','conhost.exe' -and $tree.Contains([int]$_.ProcessId)
+    })
+    $headless = @($treeHosts | Where-Object CommandLine -Match '(?:^|\s)--headless(?:\s|$)')
+    $hosts = @($treeHosts | Where-Object {
+        !$workTree.Contains([int]$_.ProcessId) -or $headless.ProcessId -contains $_.ProcessId
+    })
+    foreach ($ancestor in $chain) {
+        if ($hosts.ProcessId -contains $ancestor.ProcessId) { return [int]$ancestor.ProcessId }
+    }
+    if ($hosts.Count -eq 1) { return [int]$hosts[0].ProcessId }
+    if ($hosts.ProcessId -contains $ownerId) { return $ownerId }
+    if ($headless.Count -eq 1) { return [int]$headless[0].ProcessId }
+    if (!$hosts.Count -and $ownerId -eq $workId) {
+        throw "Workload PID $workId owns its console window and no ConPTY host was found under GUI PID $clientId. The workload appears detached."
+    }
+    throw "Expected an identifiable OpenConsole/conhost under GUI PID $clientId for workload PID $workId; found $($hosts.Count) candidates (window owner PID $ownerId)."
+}
+
+function Write-TreeDiagnostic($dir, $name, $launcherId, $clientId, $workId, $ownerId) {
+    $rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath)
+    $parents = @(Get-ParentChain $rows $workId)
+    $tree = Get-TreeIds $rows $clientId
+    $visible = $rows | Where-Object {
+        $tree.Contains([int]$_.ProcessId) -or $parents.ProcessId -contains $_.ProcessId -or
+        $_.ProcessId -in @($launcherId, $ownerId) -or
+        $_.Name -in 'WindowsTerminal.exe','wt.exe','OpenConsole.exe','conhost.exe','WindowsWorkload.exe','scitermi.exe'
+    } | Sort-Object ParentProcessId,ProcessId
+    $lines = @("$name launcher=$launcherId GUI=$clientId workload=$workId window-owner=$ownerId",
+        ('Workload ancestry: ' + (($parents | ForEach-Object { "$($_.Name)[$($_.ProcessId)]" }) -join ' <- ')),
+        ($visible | Format-Table ProcessId,ParentProcessId,Name,ExecutablePath -AutoSize | Out-String -Width 350))
+    $lines | Set-Content -LiteralPath (Join-Path $dir process-tree.txt)
+    foreach ($line in $lines) { Write-Host $line }
+}
+
+# Keep handles for exited descendants so their final CPU time survives between samples.
+function Get-TreeSample($clientId, $tracked) {
+    $processes = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)
+    $members = Get-TreeIds $processes $clientId
     foreach ($id in $members) {
         if (!$tracked.ContainsKey($id)) {
             $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
@@ -76,51 +130,62 @@ function Get-TreeSample($clientId, $workId, $hostId, $tracked) {
 
 function Measure-Client($name, $exe) {
     $dir = (New-Item -Type Directory -Path (Join-Path $root $name)).FullName
-    if ($name -eq 'SciTermi') {
-        $config = Join-Path $dir settings.json
-        @{shell=$workload; shellArgs=@($dir)} | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8NoBOM
-        $arguments = @('--config', $config)
-    } else {
-        # Portable WT can forward to an existing instance. Only measure an isolated instance we started.
-        if (Get-Process WindowsTerminal -ErrorAction SilentlyContinue | Where-Object Path -eq $exe) {
-            throw "Close the existing portable Windows Terminal at $exe before benchmarking."
-        }
-        $arguments = @('-w', ('scitermi-bench-' + $PID), 'new-tab', '-d', $dir, $workload, $dir)
-    }
-    $client = Start-Client $exe $arguments
-    $gui = $client
-    $clientId = $client.Id
+    $launcher = $gui = $child = $null
+    $clientId = $workId = $ownerId = 0
     $tracked = @{}
     $samples = [Collections.Generic.List[object]]::new()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
+        $exe = (Resolve-Path -LiteralPath $exe).Path
+        if ($name -eq 'SciTermi') {
+            $config = Join-Path $dir settings.json
+            @{shell=$workload; shellArgs=@($dir)} | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8NoBOM
+            $arguments = @('--config', $config)
+        } else {
+            $portableDir = Split-Path $exe
+            $guiPath = (Resolve-Path -LiteralPath (Join-Path $portableDir WindowsTerminal.exe)).Path
+            if (!(Test-Path -LiteralPath (Join-Path $portableDir '.portable') -PathType Leaf)) {
+                throw "Missing .portable next to $guiPath"
+            }
+            if (Get-Process WindowsTerminal -ErrorAction SilentlyContinue | Where-Object Path -eq $guiPath) {
+                throw "Close the existing portable Windows Terminal at $guiPath before benchmarking."
+            }
+            $cli = Join-Path $portableDir wt.exe
+            $exe = if (Test-Path -LiteralPath $cli -PathType Leaf) { $cli } else { $guiPath }
+            $arguments = @('-w', 'new', 'new-tab', '-d', $dir, $workload, $dir)
+        }
+        Write-Host "Launching $name with $exe and arguments: $($arguments -join ' ')"
+        $launcher = Start-Client $exe $arguments
+        $clientId = $launcher.Id
+        if ($name -eq 'SciTermi') { $gui = $launcher }
         while ((Read-Marker $dir phase) -ne 'ready') {
             if ($reason = Read-Marker $dir error) { throw $reason }
-            if ($timer.Elapsed.TotalSeconds -gt 60 -or ($name -eq 'SciTermi' -and $client.HasExited)) {
+            if ($timer.Elapsed.TotalSeconds -gt 60 -or ($name -eq 'SciTermi' -and $launcher.HasExited)) {
                 throw "$name did not create a window with an attached console in 60s (launcher PID $clientId). Check the desktop session, portable WT dependencies and Mesa OpenGL DLLs."
             }
             Start-Sleep -Milliseconds 200
         }
+        $ids = (Read-Marker $dir pids) -split ' '
+        $workId, $ownerId = [int]$ids[0], [int]$ids[1]
+        $child = Get-Process -Id $workId | Where-Object Path -eq $workload
+        if (!$child) { throw "Workload marker PID $workId does not identify $workload" }
+        $null = $child.Handle
+        $rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine)
+        $chain = @(Get-ParentChain $rows $workId)
         if ($name -eq 'WindowsTerminal') {
-            $instances = @(Get-Process WindowsTerminal | Where-Object Path -eq $exe)
-            if ($instances.Count -ne 1) { throw "Cannot identify the isolated portable Windows Terminal host" }
-            $gui = $instances[0]
+            $instances = @(Get-Process WindowsTerminal -ErrorAction SilentlyContinue | Where-Object Path -eq $guiPath)
+            $attached = @($instances | Where-Object { $chain.ProcessId -contains $_.Id })
+            if ($attached.Count -ne 1) {
+                throw "Cannot trace workload PID $workId to a unique portable WindowsTerminal.exe at $guiPath. The launcher handoff could not be verified (console-window owner PID $ownerId)."
+            }
+            $gui = $attached[0]
             $null = $gui.Handle
             $clientId = $gui.Id
         }
-        $ids = (Read-Marker $dir pids) -split ' '
-        $workId, $hostId = [int]$ids[0], [int]$ids[1]
-        if ($hostId) {
-            $hostName = (Get-Process -Id $hostId).ProcessName
-            if ($hostName -notin 'OpenConsole','conhost','WindowsTerminal','SciTermi') {
-                throw "Unrecognized workload console-window owner: $hostName ($hostId)"
-            }
-        }
+        $hostId = Find-ConsoleHost $rows $chain $clientId $workId $ownerId
+        Write-Host "$name GUI=$clientId host=$hostId workload=$workId window-owner=$ownerId"
         Start-Sleep -Seconds 5
-        $previous = Get-TreeSample $clientId $workId $hostId $tracked
-        if (!($tracked.Values.Name -match '^(OpenConsole|conhost)$')) {
-            throw "$name console host not found in the process tree or by GetConsoleWindow"
-        }
+        $previous = Get-TreeSample $clientId $tracked
         $phase = 'ready'
         New-Item -Type File -Path (Join-Path $dir go) | Out-Null
         do {
@@ -128,7 +193,8 @@ function Measure-Client($name, $exe) {
             if ($reason = Read-Marker $dir error) { throw $reason }
             if ($timer.Elapsed.TotalSeconds -gt $TimeoutSeconds) { throw "$name workload timed out ($TimeoutSeconds s)" }
             $first = Read-Marker $dir phase
-            $sample = Get-TreeSample $clientId $workId $hostId $tracked
+            if ($gui.HasExited) { throw "$name GUI PID $clientId exited during sampling" }
+            $sample = Get-TreeSample $clientId $tracked
             $last = Read-Marker $dir phase
             $seconds = $sample.Time - $previous.Time
             if ($phase -in 'idle','flood','after','top' -and $first -eq $phase -and $last -eq $phase) {
@@ -139,32 +205,54 @@ function Measure-Client($name, $exe) {
             $phase = $last
             $previous = $sample
         } until ($phase -eq 'done')
+        foreach ($required in 'idle','flood','after','top') {
+            if ($samples.phase -notcontains $required) { throw "$name has no complete $required sample" }
+        }
         $members = @($tracked.GetEnumerator() | ForEach-Object { @{pid=$_.Key; name=$_.Value.Name} })
-        return @{client=$name; tree=$members; samples=$samples.ToArray()
+        return @{client=$name; gui_pid=$clientId; host_pid=$hostId; workload_pid=$workId; window_owner_pid=$ownerId; tree=$members; samples=$samples.ToArray()
             flood_seconds=[double]::Parse((Read-Marker $dir seconds), [cultureinfo]::InvariantCulture)}
+    } catch {
+        $failure = $_
+        try {
+            Write-TreeDiagnostic $dir $name $launcher.Id $clientId $workId $ownerId
+        } catch { Write-Warning "Process tree diagnostics failed: $_" }
+        throw $failure
     } finally {
         New-Item -Type File -Force -Path (Join-Path $dir release) | Out-Null
-        # Terminate only the fresh GUI and workload launched by this invocation.
-        if ($workId -and $tracked.ContainsKey($workId)) {
-            $child = $tracked[$workId].Process
-            if (!$child.HasExited) { $child.Kill() }
+        if ($launcher -and !$gui -and $name -eq 'WindowsTerminal') {
+            # The portable launcher can exit after forwarding to a fresh GUI, before the first marker.
+            $instances = @(Get-Process WindowsTerminal -ErrorAction SilentlyContinue | Where-Object Path -eq $guiPath)
+            if ($instances.Count -eq 1) {
+                $rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId -ErrorAction SilentlyContinue)
+                $parents = @(Get-ParentChain $rows $instances[0].Id)
+                if ($instances[0].Id -eq $launcher.Id -or $parents.ParentProcessId -contains $launcher.Id) {
+                    $gui = $instances[0]
+                }
+            }
         }
-        if (!$gui.HasExited) { $gui.Kill() }
+        foreach ($p in @($child, $gui, $launcher)) {
+            if ($null -ne $p) {
+                try {
+                    if (!$p.HasExited) { $p.Kill(); [void]$p.WaitForExit(5000) }
+                } catch [InvalidOperationException] { }
+            }
+        }
         foreach ($entry in $tracked.Values) { $entry.Process.Dispose() }
-        $client.Dispose()
+        if ($child) { $child.Dispose() }
+        if ($gui -and $gui -ne $launcher) { $gui.Dispose() }
+        if ($launcher) { $launcher.Dispose() }
     }
 }
 
 $results = @()
 $table = @('| Client | Phase | Mean CPU % (one core) | Mean / peak private MiB | Mean / peak working set MiB | Flood s |',
            '|---|---|---:|---:|---:|---:|')
-try {
-    foreach ($pair in @(@('WindowsTerminal', $WindowsTerminal), @('SciTermi', $SciTermi))) {
+$errorsByClient = @()
+foreach ($pair in @(@('WindowsTerminal', $WindowsTerminal), @('SciTermi', $SciTermi))) {
+    try {
         $result = Measure-Client $pair[0] $pair[1]
-        $results += $result
         foreach ($phase in 'idle','flood','after','top') {
             $rows = @($result.samples | Where-Object phase -eq $phase)
-            if (!$rows.Count) { throw "$($pair[0]) has no complete one-second $phase samples" }
             $cpuTime = ($rows | ForEach-Object { $_.cpu * $_.seconds } | Measure-Object -Sum).Sum
             $cpu = $cpuTime / ($rows | Measure-Object seconds -Sum).Sum
             $priv = $rows | Measure-Object private_bytes -Average -Maximum
@@ -173,12 +261,19 @@ try {
             $table += '| {0} | {1} | {2:N2} | {3:N1} / {4:N1} | {5:N1} / {6:N1} | {7} |' -f
                 $pair[0],$phase,$cpu,($priv.Average/1MB),($priv.Maximum/1MB),($ws.Average/1MB),($ws.Maximum/1MB),$wall
         }
+        $results += $result
+    } catch {
+        $message = "$($pair[0]): $($_.Exception.Message)"
+        Write-Warning $message
+        $errorsByClient += $message
+        $results += @{client=$pair[0]; error=$_.Exception.Message}
     }
-} catch {
-    $table += ('', 'Benchmark incomplete: ' + $_.Exception.Message)
-    throw
-} finally {
-    ConvertTo-Json -InputObject $results -Depth 8 | Set-Content (Join-Path $root results.json)
-    $table | Set-Content (Join-Path $root results.md)
-    $table | Write-Output
 }
+if ($errorsByClient.Count) {
+    $table += ''
+    $table += $errorsByClient
+}
+ConvertTo-Json -InputObject $results -Depth 8 | Set-Content (Join-Path $root results.json)
+$table | Set-Content (Join-Path $root results.md)
+$table | Write-Output
+if ($errorsByClient.Count) { throw ($errorsByClient -join [Environment]::NewLine) }

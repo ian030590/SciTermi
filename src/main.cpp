@@ -2,6 +2,7 @@
 #include <GLFW/glfw3.h>
 #ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
+extern "C" bool sciWindowOccluded(GLFWwindow *window);
 #elif defined(_WIN32)
 #include <windows.h>
 #include <shellapi.h>
@@ -195,9 +196,18 @@ int main(int argc, char **argv) try {
             if (glfwWindowShouldClose(window))
                 break;
             bool soundPlaying = app.serviceAudio();
-            if (input.iconified) {
+            bool hidden = input.iconified;
+#ifdef __APPLE__
+            if (!hidden && !input.focused && sciWindowOccluded(window)) {
+                hidden = true;
+                input.dirty = true; // Present the latest snapshot when exposed, even without a focus change.
+            }
+#endif
+            if (hidden || (!input.focused && !input.dirty && !app.changed.load())) {
                 if (soundPlaying)
                     glfwWaitEventsTimeout(.25);
+                else if (hidden && !input.iconified)
+                    glfwWaitEventsTimeout(app.statsInterval());
                 else
                     glfwWaitEvents();
                 continue;
