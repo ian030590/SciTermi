@@ -140,8 +140,14 @@ static void testUnicodeCells() {
     CHECK(cellWidth(0x20dd) == 0 && cellWidth(0x20000) == 2 && cellWidth(0xff76) == 1);
 }
 
+#ifdef _WIN32
+void testWindowsHandoff();
+#endif
 int main(int argc, char **argv) try {
     CHECK(argc == 2);
+#ifdef _WIN32
+    testWindowsHandoff();
+#endif
     testWindowsArguments();
     testOutputSound();
     testUnicodeCells();

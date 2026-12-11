@@ -1,7 +1,9 @@
 #include "pty.h"
 #include "windows_args.h"
+#include "app/handoff_win.h"
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <stdexcept>
@@ -14,6 +16,10 @@ namespace {
 constexpr DWORD outputBufferSize = 64 * 1024;
 struct Handle {
     HANDLE h = nullptr;
+    Handle() = default;
+    Handle(const Handle &) = delete;
+    Handle &operator=(const Handle &) = delete;
+    HANDLE release() { return std::exchange(h, nullptr); }
     ~Handle() { reset(); }
     void reset() {
         if (h) {
@@ -27,10 +33,23 @@ void check(BOOL ok, const char *operation) {
         throw std::system_error(GetLastError(), std::system_category(), operation);
 }
 std::wstring wide(const std::string &text) { return std::filesystem::u8path(text).wstring(); }
+std::string utf8(std::wstring_view value) {
+    if (value.empty())
+        return {};
+    auto size = WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), nullptr, 0, nullptr, nullptr);
+    check(size != 0, "measure UTF-8 text");
+    std::string result(size, '\0');
+    check(WideCharToMultiByte(CP_UTF8, 0, value.data(), int(value.size()), result.data(), size,
+                              nullptr, nullptr) != 0, "encode UTF-8 text");
+    return result;
+}
 struct ConptyApi {
     decltype(&CreatePseudoConsole) create = &CreatePseudoConsole;
     decltype(&ResizePseudoConsole) resize = &ResizePseudoConsole;
     decltype(&ClosePseudoConsole) close = &ClosePseudoConsole;
+    HRESULT (WINAPI *pack)(HANDLE, HANDLE, HANDLE, HPCON *) = nullptr;
+    HRESULT (WINAPI *release)(HPCON) = nullptr;
+    HRESULT (WINAPI *showHide)(HPCON, BOOL) = nullptr;
     HMODULE module = nullptr;
 
     ConptyApi() {
@@ -53,6 +72,9 @@ struct ConptyApi {
         create = reinterpret_cast<decltype(create)>(resolve("ConptyCreatePseudoConsole", "CreatePseudoConsole"));
         resize = reinterpret_cast<decltype(resize)>(resolve("ConptyResizePseudoConsole", "ResizePseudoConsole"));
         close = reinterpret_cast<decltype(close)>(resolve("ConptyClosePseudoConsole", "ClosePseudoConsole"));
+        pack = reinterpret_cast<decltype(pack)>(GetProcAddress(lib, "ConptyPackPseudoConsole"));
+        release = reinterpret_cast<decltype(release)>(GetProcAddress(lib, "ConptyReleasePseudoConsole"));
+        showHide = reinterpret_cast<decltype(showHide)>(GetProcAddress(lib, "ConptyShowHidePseudoConsole"));
         if (!create || !resize || !close) {
             FreeLibrary(lib);
             throw std::runtime_error("Missing pseudoconsole exports in app-local conpty.dll");
@@ -81,6 +103,8 @@ class WindowsPty final : public Pty {
     Handle input, output, process, shutdown;
     std::mutex consoleLock;
     DWORD id = 0;
+    bool adopted = false, firstResize = false;
+    std::atomic_bool stopReading = false;
     std::thread reader, writer, watcher;
     std::condition_variable wake;
     std::mutex lock;
@@ -88,7 +112,7 @@ class WindowsPty final : public Pty {
     std::string queue;
 
   public:
-    WindowsPty(const Launch &l, Output out, std::function<void()> done) {
+    explicit WindowsPty(const Launch &l) {
         shutdown.h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         check(shutdown.h != nullptr, "shutdown event");
         Handle readInput, writeOutput;
@@ -145,9 +169,25 @@ class WindowsPty final : public Pty {
         process.h = pi.hProcess;
         id = pi.dwProcessId;
         CloseHandle(pi.hThread);
+    }
+    explicit WindowsPty(HandoffConnection &&c) : adopted(true), firstResize(true) {
+        id = GetProcessId(c.client);
+        std::wstring image(32768, L'\0');
+        DWORD size = DWORD(image.size());
+        shell = "console";
+        if (QueryFullProcessImageNameW(c.client, 0, image.data(), &size)) {
+            image.resize(size);
+            shell = utf8(std::filesystem::path(image).filename().native());
+        }
+        console.value = std::exchange(c.console, nullptr);
+        process.h = std::exchange(c.client, nullptr);
+        input.h = std::exchange(c.input, nullptr);
+        output.h = std::exchange(c.output, nullptr);
+    }
+    void start(Output out, std::function<void()> done) {
         reader = std::thread([this, out = std::move(out), done = std::move(done)] {
             char data[outputBufferSize];
-            for (;;) {
+            while (!stopReading) {
                 DWORD used = 0, count = 0, available = 0;
                 do {
                     if (!ReadFile(output.h, data + used, outputBufferSize - used, &count, nullptr) || !count)
@@ -182,6 +222,9 @@ class WindowsPty final : public Pty {
                 }
             }
         });
+        // An adopted console can outlive its first client. Release lets the last client produce EOF.
+        if (adopted)
+            return;
         watcher = std::thread([this] {
             HANDLE events[] = {process.h, shutdown.h};
             WaitForMultipleObjects(2, events, FALSE, INFINITE);
@@ -199,17 +242,42 @@ class WindowsPty final : public Pty {
             stop = true;
         }
         wake.notify_one();
-        SetEvent(shutdown.h);
-        watcher.join();
-        CancelSynchronousIo(writer.native_handle());
-        writer.join();
+        if (watcher.joinable()) {
+            SetEvent(shutdown.h);
+            watcher.join();
+        } else {
+            if (!reader.joinable())
+                output.reset();
+            console.reset();
+        }
+        auto cancel = [](std::thread &thread) {
+            // A worker can enter ReadFile/WriteFile just after a cancellation attempt.
+            while (WaitForSingleObject(thread.native_handle(), 10) == WAIT_TIMEOUT)
+                CancelSynchronousIo(thread.native_handle());
+        };
+        if (writer.joinable()) {
+            cancel(writer);
+            writer.join();
+        }
         input.reset();
-        reader.join();
+        if (reader.joinable()) {
+            if (adopted) {
+                stopReading = true;
+                cancel(reader);
+            }
+            reader.join();
+        }
     }
     void resize(int w, int h) override {
         std::lock_guard guard(consoleLock);
-        if (console.value)
+        if (console.value) {
             conpty().resize(console.value, {SHORT(w), SHORT(h)});
+            if (firstResize) {
+                conpty().showHide(console.value, TRUE);
+                conpty().release(console.value);
+                firstResize = false;
+            }
+        }
     }
     void write(std::string_view s) override {
         {
@@ -221,10 +289,66 @@ class WindowsPty final : public Pty {
     int pid() const override { return static_cast<int>(id); }
 };
 } // namespace
+HandoffConnection::~HandoffConnection() {
+    if (console) conpty().close(console);
+    if (input) CloseHandle(input);
+    if (output) CloseHandle(output);
+    if (client) CloseHandle(client);
+}
+HRESULT prepareHandoff(HANDLE *in, HANDLE *out, HANDLE signal, HANDLE reference, HANDLE server, HANDLE client,
+                       std::wstring_view title, std::unique_ptr<HandoffConnection> &connection) noexcept try {
+    if (!in || !out)
+        return E_POINTER;
+    *in = *out = nullptr;
+    const auto &api = conpty();
+    if (!api.pack || !api.release || !api.showHide)
+        return E_NOTIMPL;
+    auto pending = std::make_unique<HandoffConnection>();
+    pending->title = utf8(title);
+    auto duplicate = [](HANDLE from, HANDLE *to, DWORD access = 0) {
+        return DuplicateHandle(GetCurrentProcess(), from, GetCurrentProcess(), to, access, FALSE,
+                               access ? 0 : DUPLICATE_SAME_ACCESS);
+    };
+    Handle sig, ref, host, peerIn, peerOut;
+    check(duplicate(signal, &sig.h), "duplicate signal pipe");
+    check(duplicate(reference, &ref.h), "duplicate console reference");
+    check(duplicate(server, &host.h), "duplicate console host");
+    if (!duplicate(client, &pending->client,
+                   PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SET_INFORMATION | SYNCHRONIZE))
+        check(duplicate(client, &pending->client), "duplicate console client");
+    check(CreatePipe(&peerIn.h, &pending->input, nullptr, 0), "handoff input pipe");
+    check(CreatePipe(&pending->output, &peerOut.h, nullptr, outputBufferSize), "handoff output pipe");
+    auto hr = api.pack(host.h, ref.h, sig.h, &pending->console);
+    if (FAILED(hr))
+        return hr;
+    // The packed HPCON owns these three duplicates. COM takes the peer pipe ends.
+    host.release();
+    ref.release();
+    sig.release();
+    *in = peerIn.release();
+    *out = peerOut.release();
+    connection = std::move(pending);
+    return S_OK;
+} catch (const std::system_error &e) {
+    return HRESULT_FROM_WIN32(e.code().value());
+} catch (const std::bad_alloc &) {
+    return E_OUTOFMEMORY;
+} catch (...) {
+    return E_FAIL;
+}
 const char *Pty::conptyProvider() {
     return conpty().module ? "bundled conpty.dll / OpenConsole.exe" : "system kernel32.dll";
 }
 std::unique_ptr<Pty> Pty::open(const Launch &l, Output out, std::function<void()> done) {
-    return std::make_unique<WindowsPty>(l, std::move(out), std::move(done));
+    if (l.handoff)
+        return adopt(std::move(*l.handoff), std::move(out), std::move(done));
+    auto pty = std::make_unique<WindowsPty>(l);
+    pty->start(std::move(out), std::move(done));
+    return pty;
+}
+std::unique_ptr<Pty> Pty::adopt(HandoffConnection &&c, Output out, std::function<void()> done) {
+    auto pty = std::make_unique<WindowsPty>(std::move(c));
+    pty->start(std::move(out), std::move(done));
+    return pty;
 }
 } // namespace sci

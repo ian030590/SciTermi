@@ -6,11 +6,19 @@ SciTermi is a native C++20 terminal and local system monitor. A fullscreen termi
 
 ## Install
 
-Download the package for your platform from [GitHub Releases](https://github.com/ian030590/SciTermi/releases). The macOS and Windows binaries are unsigned.
+Download the package for your platform from [GitHub Releases](https://github.com/ian030590/SciTermi/releases). The macOS app and Windows ZIP and NSIS releases are unsigned.
 
 - **macOS** — Open the DMG and copy SciTermi.app to Applications. If Gatekeeper blocks it, right-click the app and choose **Open**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/SciTermi.app` and open it again.
 - **Windows** — Run the installer or extract the ZIP and launch `scitermi.exe`. If SmartScreen appears, choose **More info → Run anyway**.
 - **Linux** — Install the Debian package or make the AppImage executable and launch it.
+
+### Use SciTermi as the Windows default terminal
+
+SciTermi supports default-terminal delegation on Windows 11 22H2 or later. Download the `.msix`, matching `.cer` and `Install-SciTermi.ps1` from the same release into one folder. Run `.\Install-SciTermi.ps1` in PowerShell as administrator. It trusts the alpha release’s self-signed certificate on this machine and installs the package for the current user.
+
+Choose **SciTermi** under **Settings > System > For developers > Terminal**, or in **Windows Terminal Settings > Startup > Default terminal application**. Open a new Command Prompt to use it. Choose **Let Windows decide** in the same menu to revert. Only the MSIX registers SciTermi as a default terminal. Use the ZIP or NSIS installer for a standalone terminal, including on Windows 10.
+
+Microsoft’s OpenConsole from the bundled ConPTY package hosts the console. It uses the same console-host CLSID as Windows Terminal. If both are installed, Windows can use either copy of OpenConsole with the same handoff behaviour.
 
 ## Using the terminal
 
