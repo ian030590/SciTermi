@@ -1,4 +1,5 @@
 #pragma once
+#include "audio/output_sound.h"
 #include "term/pty.h"
 #include "term/screen.h"
 #include <atomic>
@@ -23,6 +24,7 @@ struct Session {
     void send(std::string_view);
     void fit(int cols, int rows);
     void snapshot(int wheelLines, bool localMouse);
+    OutputEvents takeOutputEvents();
     double floodRemaining() const;
     TerminalSnapshot view;
     std::mutex mutex;
@@ -35,6 +37,7 @@ struct Session {
     std::unique_ptr<Pty> pty;
 
   private:
+    TabOutputSound outputSound{SoundClock::now()};
     bool snapshotDirty = true;
     std::atomic<int64_t> floodUntilMs{0};
     void flushReplies();

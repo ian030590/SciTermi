@@ -14,7 +14,11 @@ Download the package for your platform from [GitHub Releases](https://github.com
 
 ## Using the terminal
 
-Open up to five independent shell sessions. Each tab has its own PTY, terminal state and scrollback. The emulator handles UTF-8, cursor and erase commands, scroll regions, alternate screens, ANSI styles, indexed and true colour, bracketed paste and xterm mouse input. Glyph coverage depends on the bundled font.
+Open up to five independent shell sessions. Each tab has its own PTY, terminal state and scrollback. The emulator handles UTF-8, cursor and erase commands, scroll regions, alternate screens, ANSI styles, indexed and true colour, bracketed paste and xterm mouse input.
+
+The terminal, tab titles and dashboard use installed system fonts for Chinese, Japanese and Korean. SciTermi uses the system language preference to choose regional glyph forms. Run `--selftest` to see the locale, font files and collection faces. On Linux, install a font such as Noto Sans CJK if your system lacks coverage. Missing glyphs display a replacement character.
+
+Wide and fullwidth characters occupy two terminal cells. Combining marks stay with the preceding character when you select or copy text. SciTermi sends committed IME text to the shell as UTF-8. GLFW 3.4 does not expose the composition text for inline preview. On Windows, the terminal supplies the cursor position to the system IME for its candidate window.
 
 Drag across cells to select text. Scroll the wheel to read history. Hold Shift to select or scroll while a terminal program has captured the mouse. Click a directory to send a quoted directory change to the shell. Clicking a file inserts its quoted path. Linux and macOS track the shell’s working directory. On Windows the browser follows directory changes made through the browser.
 
@@ -103,6 +107,7 @@ SciTermi creates `settings.json` on first graphical startup. Pass `--config <pat
 | `theme` | `"tron"` | Filename stem from `assets/themes/` |
 | `keyboard` | `"en-US"` | Filename stem from `assets/kb_layouts/` |
 | `audio`, `audioVolume` | `true`, `0.35` | Enable sound effects and set volume from 0 to 1 |
+| `stdoutSound` | `"smart"` | In the active tab of a focused window, sound once for a response within 2 s of submitting a line or when printable output resumes after 1.5 s of silence. Alternate-screen redraws stay quiet. Smart sounds are at least 0.5 s apart. Use `"always"` for frequent output sounds or `"off"` to silence terminal output. |
 | `fps`, `idleFps` | `60`, `10` | Maximum active and idle animation rates |
 | `statsInterval` | `1` | Seconds between system samples, from 0.25 to 60 |
 | `scrollback` | `5000` | Rows retained per session, from 0 to 100000 |
@@ -118,13 +123,13 @@ The 21 themes supply panel and terminal colours, cursor styles and globe colours
 
 One reader thread per PTY parses output into a bounded screen model. The main thread draws visible rows and batches adjacent cells that share attributes. A separate sampler publishes immutable system snapshots. The directory listing is reused while its modification time stays the same.
 
-GLFW waits for input, terminal output or the next animation deadline. Vsync and the configured frame caps limit redraws. The globe turns twice per second, or once when `idleFps` is 1. Unfocused windows redraw at most once per stats interval. Iconified windows stop drawing. ImGui releases the CPU font atlas after uploading it. The audio device stops when the last effect finishes.
+GLFW waits for input, terminal output or the next animation deadline. Vsync and the configured frame caps limit redraws. The globe turns twice per second, or once when `idleFps` is 1. Unfocused windows redraw at most once per stats interval. Iconified windows stop drawing. ImGui rasterizes glyphs on demand. The terminal and panel fonts share read-only mappings of the system font files. The audio device stops when the last effect finishes.
 
 The benchmark guide includes the M1 reference measurements, CPU and memory budgets, and commands for macOS and Windows. [Performance measurements](docs/PERFORMANCE.md)
 
 ## Tests and packages
 
-`scitermi_tests` exercises the parser, screen and asset loaders. Configure with `-DSCITERMI_BUILD_TESTS=OFF` to omit it. The application’s `--selftest` loads the theme and keyboard catalogs, builds the font atlas, opens the WAV files, reads the globe and boot log, and checks that a shell’s PTY output reaches the screen model. It runs without a display or audio device.
+`scitermi_tests` exercises the parser, screen and asset loaders. Configure with `-DSCITERMI_BUILD_TESTS=OFF` to omit it. The application’s `--selftest` loads the theme and keyboard catalogs, checks glyph rendering and reports system fallback fonts, opens the WAV files, reads the globe and boot log, and checks that a shell’s PTY output reaches the screen model. It runs without a display or audio device.
 
 GitHub Actions builds and packages master pushes, pull requests targeting master and `v*` tags. The build jobs upload their packages as workflow artifacts. Tag builds also attach the packages to a GitHub Release.
 

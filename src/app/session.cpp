@@ -17,7 +17,9 @@ Session::Session(const Launch &launch, int history, const std::function<void()> 
         [this, wake, batches = 0, lastProbe = int64_t{-1}](auto bytes) mutable {
             {
                 std::lock_guard guard(mutex);
-                screen.feed(bytes);
+                auto now = SoundClock::now();
+                bool printable = screen.feed(bytes);
+                outputSound.output(now, printable, screen.alternate, screen.incompleteSequence());
                 snapshotDirty = true;
                 flushReplies();
             }
@@ -63,7 +65,15 @@ void Session::send(std::string_view s) {
         return;
     offset = 0;
     view.clearSelection();
+    if (s.find_first_of("\r\n") != s.npos) {
+        std::lock_guard guard(mutex);
+        outputSound.submitted(SoundClock::now());
+    }
     pty->write(s);
+}
+OutputEvents Session::takeOutputEvents() {
+    std::lock_guard guard(mutex);
+    return outputSound.take();
 }
 void Session::fit(int w, int h) {
     {
@@ -93,7 +103,7 @@ void Session::snapshot(int wheelLines, bool localMouse) {
     view.rows.resize(screen.rows());
     for (int y = 0; y < screen.rows(); ++y) {
         auto cells = screen.rowContent(y, offset);
-        view.rows[y].assign(cells.begin(), cells.end());
+        view.rows[y].copyPrefix(screen.row(y, offset), cells.size());
     }
     view.cols = screen.cols();
     view.title = screen.title;

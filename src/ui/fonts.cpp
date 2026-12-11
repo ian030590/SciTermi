@@ -1,36 +1,61 @@
 #include "dashboard.h"
-#include <fstream>
+#include <cstdio>
+
 namespace sci {
 void Fonts::load(const Assets &assets, float scale) {
-    auto &io = ImGui::GetIO();
-    static const ImWchar ranges[] = {0x20,   0x24f,  0x370,  0x52f,  0x2000, 0x206f,
-                                     0x2190, 0x21ff, 0x2500, 0x259f, 0,      0};
-    ImFontConfig cfg;
-    cfg.OversampleH = 1;
-    cfg.OversampleV = 1;
-    auto add = [&](const char *file, int sz) {
-        auto path = assets.root / "fonts" / file;
-        std::ifstream in(path, std::ios::binary | std::ios::ate);
-        auto length = in.tellg();
-        if (length < 16 || length > 16000000)
-            throw std::runtime_error("Invalid font " + pathText(path));
-        auto data = ImGui::MemAlloc(size_t(length));
-        in.seekg(0);
-        if (!in.read(static_cast<char *>(data), length)) {
-            ImGui::MemFree(data);
-            throw std::runtime_error("Cannot read " + pathText(path));
+    auto atlas = ImGui::GetIO().Fonts;
+    bool staticProbe = !(ImGui::GetIO().BackendFlags & ImGuiBackendFlags_RendererHasTextures);
+    if (staticProbe)
+        atlas->TexDesiredFormat = ImTextureFormat_Alpha8;
+    fontLocale = preferredFontLocale();
+    fallback = findCjkFonts(fontLocale);
+    auto add = [&](const char *name, float size) {
+        auto &base = bundled.emplace_back(mapFont(assets.root / "fonts" / name));
+        if (!base.data)
+            throw std::runtime_error(std::string("Cannot load font ") + name);
+        ImFontConfig cfg;
+        cfg.OversampleH = cfg.OversampleV = 1;
+        cfg.FontDataOwnedByAtlas = false;
+        std::snprintf(cfg.Name, sizeof(cfg.Name), "%s", name);
+        auto font = atlas->AddFontFromMemoryTTF(base.data.get(), base.size, size, &cfg);
+        if (!font)
+            throw std::runtime_error(std::string("Invalid font ") + name);
+        cfg.MergeMode = true;
+        for (const auto &face : fallback) {
+            cfg.FontNo = face.index;
+            std::snprintf(cfg.Name, sizeof(cfg.Name), "%s", pathText(face.path.filename()).c_str());
+            if (!atlas->AddFontFromMemoryTTF(face.data.get(), face.size, size, &cfg))
+                throw std::runtime_error("Cannot merge " + pathText(face.path));
         }
-        auto f = io.Fonts->AddFontFromMemoryTTF(data, int(length), sz * scale, &cfg, ranges);
-        if (!f)
-            throw std::runtime_error("Cannot load " + pathText(path));
-        return f;
+        for (ImWchar ch : {0xfffd, 0x25a1, 0x3f})
+            if (font->IsGlyphInFont(ch)) {
+                font->FallbackChar = ch;
+                break;
+            }
+        return font;
     };
     ui = add("rajdhani_medium.ttf", 18);
     light = add("rajdhani_light.ttf", 32);
     mono = add("fira_mono.ttf", 18);
     code = add("fira_code.ttf", 18);
-    if (!io.Fonts->Build())
-        throw std::runtime_error("Font atlas build failed");
-    io.FontGlobalScale = 1 / scale;
+    ImGui::GetStyle().FontSizeBase = ui->LegacySize;
+    setDensity(scale);
+    // CPU-only probes sample a fixed alpha texture. The OpenGL backend handles its own updates.
+    if (staticProbe)
+        atlas->Build();
+}
+
+void Fonts::setDensity(float scale) {
+    if (density == scale)
+        return;
+    density = scale;
+    // Labels shrink to fit individual panels. Share one strike per face and display density;
+    // each strike can still acquire new glyphs as text arrives.
+    for (auto font : {ui, light, mono, code}) {
+        font->Flags &= ~ImFontFlags_LockBakedSizes;
+        font->CurrentRasterizerDensity = scale;
+        font->GetFontBaked(font->LegacySize, scale);
+        font->Flags |= ImFontFlags_LockBakedSizes;
+    }
 }
 } // namespace sci

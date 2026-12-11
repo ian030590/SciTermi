@@ -55,7 +55,7 @@ struct Canvas {
             if (count == 1)
                 d->AddCircleFilled(line[0], 1.4f, colour(theme.accent, alpha));
             else if (count > 1)
-                d->AddPolyline(line.data(), int(count), colour(theme.accent, alpha), 0, 1.4f);
+                d->AddPolyline(line.data(), int(count), colour(theme.accent, alpha), 1.4f);
             count = 0;
         };
         for (size_t i = 0; i < N; ++i) {

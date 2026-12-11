@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include <GLFW/glfw3.h>
+#include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
 
@@ -62,7 +63,9 @@ bool terminalInput(Session &t, std::span<const KeyEvent> events) {
         bool ctrl = event.mods & GLFW_MOD_CONTROL, alt = event.mods & GLFW_MOD_ALT,
              shift = event.mods & GLFW_MOD_SHIFT;
         if (event.text) {
-            if ((!ctrl || alt) && !(event.mods & GLFW_MOD_SUPER)) {
+            if (event.text >= 0x80) {
+                utf8(data, event.text);
+            } else if ((!ctrl || alt) && !(event.mods & GLFW_MOD_SUPER)) {
                 if (alt && !ctrl)
                     data += '\033';
                 utf8(data, event.text);
@@ -135,7 +138,9 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                   bool input) {
     auto &io = ImGui::GetIO();
     auto *d = ImGui::GetWindowDrawList();
-    auto cw = font->CalcTextSizeA(size, 1000, 0, "M").x;
+    auto baked = font->GetFontBaked(size);
+    const float glyphScale = size / baked->Size;
+    auto cw = baked->GetCharAdvance('M') * glyphScale;
     int w = std::clamp(int(extent.x / cw), 1, 1000), h = std::clamp(int(extent.y / size), 1, 500);
     if (w != t.view.cols || h != int(t.view.rows.size()))
         t.fit(w, h);
@@ -143,6 +148,19 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
     bool handleMouse = input && (over || t.dragging || t.mouseCaptured);
     t.snapshot(handleMouse ? int(io.MouseWheel * 3) : 0, io.KeyShift);
     auto &s = t.view;
+    if (input && !s.offset && !t.ended) {
+        auto &ime = ImGui::GetCurrentContext()->PlatformImeData;
+        ime.WantTextInput = ime.WantVisible = true;
+        ime.ViewportId = ImGui::GetMainViewport()->ID;
+        ime.InputPos = {pos.x + s.x * cw, pos.y + s.y * size};
+        ime.InputLineHeight = size;
+#ifdef _WIN32
+        // IMM expects client pixels. The dashboard uses logical points on scaled Windows displays.
+        ime.InputPos.x *= io.DisplayFramebufferScale.x;
+        ime.InputPos.y *= io.DisplayFramebufferScale.y;
+        ime.InputLineHeight *= io.DisplayFramebufferScale.y;
+#endif
+    }
     int mx = int(std::clamp((io.MousePos.x - pos.x) / cw, 0.f, float(w - 1)));
     int my = int(std::clamp((io.MousePos.y - pos.y) / size, 0.f, float(h - 1)));
     if (handleMouse) {
@@ -178,8 +196,15 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
     d->PushClipRect(pos, {pos.x + extent.x, pos.y + extent.y}, true);
     if (theme.bg != theme.panel)
         d->AddRectFilled(pos, {pos.x + extent.x, pos.y + extent.y}, colour(theme.bg));
-    auto [a, b] = std::minmax(s.anchor, s.focus);
+    auto a = std::min(s.anchor, s.focus), b = std::max(s.anchor, s.focus);
     bool selected = s.selected();
+    if (selected) {
+        const auto &first = s.rows[a.first], &last = s.rows[b.first];
+        if (a.second > 0 && size_t(a.second) < first.size() && !first[a.second].ch)
+            --a.second;
+        if (size_t(b.second + 1) < last.size() && !last[b.second + 1].ch)
+            ++b.second;
+    }
     static thread_local std::string run;
     for (int y = 0; y < h; ++y) {
         const auto &row = s.rows[y];
@@ -187,7 +212,7 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
         if (!selected)
             while (end > 0) {
                 auto &last = row[end - 1];
-                if (last.ch != ' ' || last.mark || last.attr.bg >= 0 ||
+                if (last.ch != ' ' || last.hasMarks || last.attr.bg >= 0 ||
                     (last.attr.flags & (Inverse | Underline)))
                     break;
                 --end;
@@ -213,12 +238,12 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                     utf8(run, cell.ch);
                     ink |= cell.ch != ' ';
                 }
-                if (cell.mark)
-                    utf8(run, cell.combining());
                 // Wide and combining glyphs have font-dependent advances. Anchor the next run to its cell.
-                if (cell.mark || cell.ch > 127 || !cell.ch)
+                if (cell.hasMarks || cell.ch > 127 || !cell.ch)
                     break;
-            } while (x < end && row[x].attr == attr && row[x].ch < 128 && row[x].ch && !row[x].mark);
+            } while (x < end && row[x].attr == attr && row[x].ch < 128 && row[x].ch && !row[x].hasMarks);
+            if (x < end && !row[x].ch)
+                ++x;
             ImVec2 p{pos.x + start * cw, pos.y + y * size}, q{pos.x + x * cw, p.y + size};
             if (bg != theme.bg)
                 d->AddRectFilled(p, q, colour(bg));
@@ -230,11 +255,28 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                                      colour(theme.selection, theme.selectionAlpha));
             }
             auto col = colour(fg, attr.flags & Dim ? 145 : 255);
-            if (ink) {
+            if (ink || row[start].hasMarks) {
                 auto first = d->VtxBuffer.Size;
-                d->AddText(font, size, p, col, run.data(), run.data() + run.size());
+                ImVec2 origin = p;
+                if (row[start].ch >= 128) {
+                    auto glyph = baked->FindGlyph(row[start].ch);
+                    origin.x = (p.x + q.x - (glyph->X0 + glyph->X1) * glyphScale) * .5f;
+                }
+                ImVec4 clip{p.x, p.y, q.x, q.y};
+                auto cellClip = row[start].ch >= 128 || row[start].hasMarks ? &clip : nullptr;
+                d->AddText(font, size, origin, col, run.data(), run.data() + run.size(), 0, cellClip);
                 if (attr.flags & Bold)
-                    d->AddText(font, size, {p.x + .65f, p.y}, col, run.data(), run.data() + run.size());
+                    d->AddText(font, size, {origin.x + .65f, origin.y}, col, run.data(), run.data() + run.size(), 0, cellClip);
+                if (row[start].hasMarks)
+                    for (char32_t mark : row.marksAt(start)) {
+                        if (!visibleMark(mark))
+                            continue;
+                        auto glyph = baked->FindGlyphNoFallback(mark);
+                        if (glyph && glyph->Visible) {
+                            float at = (p.x + q.x - (glyph->X0 + glyph->X1) * glyphScale) * .5f;
+                            font->RenderChar(d, size, {at, p.y}, col, mark, &clip);
+                        }
+                    }
                 if (attr.flags & Italic)
                     for (int i = first; i < d->VtxBuffer.Size; ++i)
                         d->VtxBuffer[i].pos.x += (q.y - d->VtxBuffer[i].pos.y) * .16f;

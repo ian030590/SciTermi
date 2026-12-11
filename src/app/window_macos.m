@@ -8,3 +8,9 @@ bool sciWindowOccluded(GLFWwindow *window) {
     NSWindow *native = glfwGetCocoaWindow(window);
     return (native.occlusionState & NSWindowOcclusionStateVisible) == 0;
 }
+
+bool sciWindowComposing(GLFWwindow *window) {
+    NSWindow *native = glfwGetCocoaWindow(window);
+    id<NSTextInputClient> view = (id)native.contentView;
+    return [view hasMarkedText];
+}

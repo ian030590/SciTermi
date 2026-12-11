@@ -10,6 +10,7 @@ bool terminalView(Session &, const Theme &, ImFont *, float size, ImVec2 pos, Im
 struct KeyEvent {
     int key, mods;
     char32_t text;
+    bool repeat = false;
 };
 bool terminalInput(Session &, std::span<const KeyEvent>);
 std::string selection(Session &);

@@ -4,6 +4,36 @@
 #include <cstdlib>
 
 namespace sci {
+void Row::appendMark(int col, char32_t ch) {
+    auto it = std::find_if(marks.begin(), marks.end(), [col](const Marks &m) { return m.col == col; });
+    if (it == marks.end())
+        it = marks.insert(it, {col, {}});
+    it->text += ch;
+    (*this)[col].hasMarks = 1;
+}
+std::u32string_view Row::marksAt(int col) const {
+    for (const auto &m : marks)
+        if (m.col == col)
+            return m.text;
+    return {};
+}
+void Row::editMarks(int col, int removed, int inserted) {
+    for (auto &m : marks)
+        if (m.col >= col)
+            m.col = m.col < col + removed ? -1 : m.col + inserted - removed;
+    std::erase_if(marks, [this](const Marks &m) { return size_t(m.col) >= size(); });
+}
+void Row::copyPrefix(const Row &src, size_t count) {
+    assign(src.begin(), src.begin() + count);
+    marks.clear();
+    for (const auto &m : src.marks)
+        if (size_t(m.col) < count)
+            marks.push_back(m);
+    if (count && count < src.size() && !src[count].ch) {
+        back() = {};
+        editMarks(int(count - 1), 1, 1);
+    }
+}
 void utf8(std::string &s, char32_t c) {
     if (c < 128)
         s.push_back(char(c));
@@ -38,7 +68,10 @@ void Screen::resize(int w, int h) {
         cy = std::clamp(cy - drop, 0, h - 1);
         page.resize(h);
         for (auto &r : page) {
+            splitPair(r, w);
             r.resize(w);
+            if (!r.marks.empty())
+                r.editMarks(w, 0, 0);
             r.used = std::min(r.used, r.size());
         }
     };
@@ -75,15 +108,22 @@ std::span<const Cell> Screen::rowContent(int n, int offset) const {
     return {stored.data(), std::min(stored.size(), size_t(width))};
 }
 std::string Screen::text(int n, int from, int to, int offset) const {
-    return rowText(row(n, offset), from, std::min(width, to));
+    const auto &r = row(n, offset);
+    to = std::min(width, to);
+    if (from < to && to == width && r.size() > size_t(width) && !r[width].ch)
+        return rowText(r, from, to - 1) + ' ';
+    return rowText(r, from, to);
 }
 std::string rowText(const Row &r, int from, int to) {
     std::string result;
+    if (from > 0 && from < to && size_t(from) < r.size() && !r[from].ch)
+        --from;
     for (int i = std::max(0, from); i < std::min(to, int(r.size())); ++i) {
         if (r[i].ch)
             utf8(result, r[i].ch);
-        if (r[i].mark)
-            utf8(result, r[i].combining());
+        if (r[i].hasMarks)
+            for (char32_t ch : r.marksAt(i))
+                utf8(result, ch);
     }
     int padding = to - std::max({0, from, int(r.size())});
     if (padding > 0)
@@ -104,10 +144,12 @@ void Screen::remember(const Line &line) {
     Row &stored = full ? history[oldest] : history.emplace_back();
     if (full)
         oldest = (oldest + 1) % history.size();
-    if (stored.capacity() < used || stored.capacity() > 2 * used)
-        Row(line.begin(), line.begin() + used).swap(stored);
-    else
-        stored.assign(line.begin(), line.begin() + used);
+    if (stored.capacity() < used || stored.capacity() > 2 * used) {
+        std::vector<Cell> fresh;
+        fresh.reserve(used);
+        fresh.swap(stored);
+    }
+    stored.copyPrefix(line, used);
     ++scrollSerial;
 }
 void Screen::scroll(int count, bool down) {
@@ -126,6 +168,7 @@ void Screen::scroll(int count, bool down) {
         auto &r = lines[down ? top : bottom];
         size_t countToClear = attr == Attr{} ? r.used : r.size();
         std::fill_n(r.begin(), countToClear, blank());
+        r.marks.clear();
         r.used = attr == Attr{} ? 0 : r.size();
     }
 }
@@ -137,46 +180,67 @@ void Screen::index() {
     pending = false;
 }
 void Screen::put(char32_t ch) {
-    if ((ch >= 0x300 && ch <= 0x36f) || (ch >= 0xfe00 && ch <= 0xfe0f)) {
+    int advance = cellWidth(ch);
+    if (advance == 0) {
         int at = pending ? x : x - 1;
         if (at >= 0 && !lines[y][at].ch)
             --at;
         if (at >= 0) {
-            lines[y][at].mark = ch <= 0x36f ? 1 + ch - 0x300 : 113 + ch - 0xfe00;
+            lines[y].appendMark(at, ch);
             lines[y].used = std::max(lines[y].used, size_t(at + 1));
         }
         return;
     }
     if ((useG1 ? g1 : graphics) && ch >= 0x60 && ch <= 0x7e)
         ch = U"◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·"[ch - 0x60];
-    bool wide = width > 1 && ((ch >= 0x1100 && ch <= 0x115f) || (ch >= 0x2e80 && ch <= 0xa4cf) ||
-                              (ch >= 0xac00 && ch <= 0xd7a3) || (ch >= 0xf900 && ch <= 0xfaff) ||
-                              (ch >= 0xff01 && ch <= 0xff60) || (ch >= 0x1f300 && ch <= 0x1faff) ||
-                              (ch >= 0x20000 && ch <= 0x3fffd));
-    if (wrap && (pending || (wide && x == width - 1))) {
+    if (wrap && (pending || (advance == 2 && width > 1 && x == width - 1))) {
         x = 0;
         index();
     }
-    int advance = wide && x + 1 < width ? 2 : 1;
-    auto &r = lines[y];
-    if (insert) {
-        std::move_backward(r.begin() + x, r.end() - advance, r.end());
-        r.used = std::min(r.size(), r.used + advance);
+    if (advance > width - x) {
+        ch = 0xfffd;
+        advance = 1;
     }
+    auto &r = lines[y];
+    if (insert)
+        insertCells(advance);
+    splitPair(r, x);
+    splitPair(r, x + advance);
+    if (!r.marks.empty())
+        r.editMarks(x, advance, advance);
     r.used = std::max(r.used, size_t(x + advance));
-    if (!r[x].ch && x > 0)
-        r[x - 1] = blank();
     r[x] = {ch, 0, attr};
     if (advance == 2)
         r[x + 1] = {0, 0, attr};
-    if (x + advance < width && !r[x + advance].ch)
-        r[x + advance] = blank();
     x += advance;
-    pending = x >= width && wrap;
+    pending = x >= width;
     x = std::min(x, width - 1);
+}
+void Screen::splitPair(Line &r, int boundary) {
+    if (boundary > 0 && size_t(boundary) < r.size() && !r[boundary].ch) {
+        if (r[boundary - 1].hasMarks)
+            r.editMarks(boundary - 1, 2, 2);
+        r[boundary - 1] = r[boundary] = blank();
+    }
+}
+void Screen::insertCells(int n) {
+    auto &r = lines[y];
+    splitPair(r, x);
+    splitPair(r, width - n);
+    if (!r.marks.empty())
+        r.editMarks(x, 0, n);
+    std::move_backward(r.begin() + x, r.end() - n, r.end());
+    std::fill_n(r.begin() + x, n, blank());
+    r.used = std::min(r.size(), std::max(r.used, size_t(x)) + n);
 }
 void Screen::erase(int row, int first, int last) {
     auto &r = lines[row];
+    if (first > 0 && !r[first].ch)
+        --first;
+    if (last < width && !r[last].ch)
+        ++last;
+    if (!r.marks.empty())
+        r.editMarks(first, last - first, last - first);
     std::fill(r.begin() + first, r.begin() + last, blank());
     if (attr != Attr{})
         r.used = std::max(r.used, size_t(last));
@@ -329,15 +393,17 @@ void Screen::csi(char command) {
         erase(y, x, std::min(width, x + n));
         break;
     case '@':
-        n = std::min(width - x, n);
-        r.used = std::min(r.size(), r.used + n);
-        std::move_backward(r.begin() + x, r.end() - n, r.end());
-        erase(y, x, x + n);
+        insertCells(std::min(width - x, n));
         break;
     case 'P':
         n = std::min(width - x, n);
+        splitPair(r, x);
+        splitPair(r, x + n);
+        if (!r.marks.empty())
+            r.editMarks(x, n, 0);
         std::move(r.begin() + x + n, r.end(), r.begin() + x);
-        erase(y, width - n, width);
+        std::fill(r.end() - n, r.end(), blank());
+        r.used = attr == Attr{} ? std::max(size_t(x), r.used > size_t(n) ? r.used - n : 0) : r.size();
         break;
     case 'L':
     case 'M':
@@ -463,14 +529,20 @@ void Screen::osc() {
     sequence.clear();
     state = Ground;
 }
-void Screen::feed(std::string_view bytes) {
+bool Screen::feed(std::string_view bytes) {
+    bool printable = false;
+    auto print = [&](char32_t ch) {
+        put(ch);
+        printable = printable || ch < 127 || (ch >= 160 && visibleMark(ch));
+    };
     for (size_t i = 0; i < bytes.size(); ++i) {
         unsigned char c = bytes[i];
         if (state == Ground && !needed && c >= 32 && c < 127 && !pending && !insert &&
             !(useG1 ? g1 : graphics)) {
             auto &r = lines[y];
-            if (!r[x].ch && x > 0)
-                r[x - 1] = blank();
+            printable = true;
+            splitPair(r, x);
+            int first = x;
             do {
                 r[x++] = {c, 0, attr};
                 if (x == width || i + 1 == bytes.size())
@@ -480,9 +552,11 @@ void Screen::feed(std::string_view bytes) {
                     break;
                 ++i;
             } while (true);
+            if (!r.marks.empty())
+                r.editMarks(first, x - first, x - first);
             r.used = std::max(r.used, size_t(x));
             if (x == width) {
-                pending = wrap;
+                pending = true;
                 --x;
             } else if (!r[x].ch)
                 r[x] = blank();
@@ -492,13 +566,13 @@ void Screen::feed(std::string_view bytes) {
             if ((c & 0xc0) == 0x80) {
                 code = (code << 6) | (c & 63);
                 if (!--needed)
-                    put(code >= minimum && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+                    print(code >= minimum && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
                             ? code
                             : 0xfffd);
                 continue;
             }
             needed = 0;
-            put(0xfffd);
+            print(0xfffd);
         }
         if (c == 24 || c == 26) {
             state = Ground;
@@ -612,13 +686,14 @@ void Screen::feed(std::string_view bytes) {
             } else if (sequence.size() < 1024)
                 sequence += char(c);
         } else if (c < 128)
-            put(c);
+            print(c);
         else if (c >= 0xc2 && c <= 0xf4) {
             needed = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
             code = c & ((1 << (6 - needed)) - 1);
             minimum = needed == 1 ? 0x80 : needed == 2 ? 0x800 : 0x10000;
         } else
-            put(0xfffd);
+            print(0xfffd);
     }
+    return printable;
 }
 } // namespace sci

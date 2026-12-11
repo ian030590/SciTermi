@@ -45,6 +45,8 @@ fs::path Settings::path() {
     throw std::runtime_error("Cannot locate user configuration directory");
 }
 void Settings::validate() {
+    if (stdoutSound != "always" && stdoutSound != "off" && stdoutSound != "smart")
+        stdoutSound = "smart";
     fps = std::clamp(fps, 1, 240);
     idleFps = std::clamp(idleFps, 1, fps);
     statsInterval = std::clamp(statsInterval, .25f, 60.f);

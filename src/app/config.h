@@ -10,14 +10,14 @@ namespace sci {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 struct Settings {
-    std::string shell, cwd, theme = "tron", keyboard = "en-US";
+    std::string shell, cwd, theme = "tron", keyboard = "en-US", stdoutSound = "smart";
     std::vector<std::string> shellArgs;
     bool audio = true, fullscreen = true, hideKeyboard = false, nointro = false, scanlines = false,
          glow = true;
     float audioVolume = .35f, statsInterval = 1, termFontSize = 15;
     int fps = 60, idleFps = 10, scrollback = 5000;
     NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Settings, shell, shellArgs, cwd, theme, keyboard, audio,
-                                                audioVolume, fps, idleFps, statsInterval, scrollback,
+                                                audioVolume, stdoutSound, fps, idleFps, statsInterval, scrollback,
                                                 fullscreen, hideKeyboard, nointro, termFontSize, scanlines,
                                                 glow)
     void validate();

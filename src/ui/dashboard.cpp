@@ -146,7 +146,7 @@ void Dashboard::drawTerminalBody(Session &tab, const Rect &r) {
     Canvas c(th, fonts);
     blinkingCursor = terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
                                   {r.x + 6, r.y + 42}, {r.w - 12, r.h - 48},
-                                  !settingsOpen && !processOpen && !keyboardOpen && error.empty());
+                                  !panelFocus && !settingsOpen && !processOpen && !keyboardOpen && error.empty());
     std::string_view title = tab.view.title;
     if (title.empty())
         title = tab.ended ? "Shell exited" : "Shell";
@@ -154,7 +154,7 @@ void Dashboard::drawTerminalBody(Session &tab, const Rect &r) {
     c.text(r.x + 7, r.y + 23, 13, title, th.fg);
     c.d->PopClipRect();
 }
-bool Dashboard::frame(std::span<const KeyEvent> input, bool reusePanels) {
+bool Dashboard::frame(std::span<const KeyEvent> input, bool reusePanels, std::optional<SoundTime> focusedSince) {
     auto &io = ImGui::GetIO();
     auto size = io.DisplaySize;
     auto time = glfwGetTime();
@@ -217,17 +217,20 @@ bool Dashboard::frame(std::span<const KeyEvent> input, bool reusePanels) {
         if (!t->dirty.exchange(false))
             continue;
         tabExited |= t->ended.load();
-        if (t.get() == &tab && time - lastSound > .18) {
+        auto events = t->takeOutputEvents();
+        if (t.get() == &tab && settings.audio &&
+            stdoutGate.shouldPlay(events, settings.stdoutSound, focusedSince, SoundClock::now()))
             audio.play("stdout");
-            lastSound = time;
-        }
     }
     if (panelFocus || settingsOpen || processOpen || keyboardOpen)
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     else
         io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
-    if (!consumed && !panelFocus && terminalInput(tab, input))
-        audio.play("keyboard");
+    if (!consumed && !panelFocus) {
+        terminalInput(tab, input);
+        if (std::any_of(input.begin(), input.end(), [](const KeyEvent &e) { return !e.text && !e.repeat; }))
+            audio.play("keyboard");
+    }
     float gap = 6, top = 34, side = std::clamp(size.x * .174f, 158.f, 320.f);
     bool hide = settings.hideKeyboard || th.layout == Layout::NoKeyboard;
     bool focus = th.layout == Layout::Focus, adjacent = th.layout == Layout::AdjacentMonitors;
@@ -327,7 +330,7 @@ bool Dashboard::frame(std::span<const KeyEvent> input, bool reusePanels) {
         for (float y = 0; y < size.y; y += 4)
             c.d->AddLine({0, y}, {size.x, y}, IM_COL32(0, 0, 0, 20));
     if (settings.glow)
-        c.d->AddRect(terminal.start(), terminal.end(), colour(th.accent, 22), 0, 0, 4);
+        c.d->AddRect(terminal.start(), terminal.end(), colour(th.accent, 22), 0, 4.f);
     if (time - opened < .32) {
         float phase = float(1 - (time - opened) / .32);
         c.d->AddRectFilled({0, 0}, size, colour(th.black, int(180 * phase)));
@@ -405,6 +408,12 @@ void Dashboard::drawSettings() {
     ImGui::TextUnformatted("SOUND AND MONITORING");
     ImGui::Separator();
     ImGui::Checkbox("Audio effects", &draft.audio);
+    if (ImGui::BeginCombo("Terminal output sound", draft.stdoutSound.c_str())) {
+        for (auto mode : {"smart", "always", "off"})
+            if (ImGui::Selectable(mode, draft.stdoutSound == mode))
+                draft.stdoutSound = mode;
+        ImGui::EndCombo();
+    }
     ImGui::SliderFloat("Volume", &draft.audioVolume, 0, 1, "%.2f");
     ImGui::SliderFloat("Stats interval", &draft.statsInterval, .25f, 60, "%.2f s",
                        ImGuiSliderFlags_Logarithmic);

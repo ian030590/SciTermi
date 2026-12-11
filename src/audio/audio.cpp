@@ -4,6 +4,8 @@
 #define MA_NO_MP3
 #define MINIAUDIO_IMPLEMENTATION
 #include <miniaudio/miniaudio.h>
+#include <chrono>
+#include <optional>
 #include <map>
 #include <iostream>
 
@@ -11,6 +13,7 @@ namespace sci {
 struct Audio::Bank {
     ma_engine engine{};
     bool ready = false, running = false;
+    std::optional<std::chrono::steady_clock::time_point> lastKey;
     std::map<std::string, std::unique_ptr<ma_sound>, std::less<>> sounds;
     ~Bank() {
         for (auto &[_, s] : sounds)
@@ -56,8 +59,14 @@ void Audio::play(std::string_view name) {
     if (!enabled || !bank)
         return;
     auto it = bank->sounds.find(name);
-    if (it == bank->sounds.end())
+    if (it == bank->sounds.end() || ma_sound_is_playing(it->second.get()))
         return;
+    if (name == "keyboard") {
+        auto now = std::chrono::steady_clock::now();
+        if (bank->lastKey && now - *bank->lastKey < std::chrono::milliseconds(30))
+            return;
+        bank->lastKey = now;
+    }
     if (!bank->running) {
         if (ma_engine_start(&bank->engine) != MA_SUCCESS)
             return;

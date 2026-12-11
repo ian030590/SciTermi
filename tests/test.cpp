@@ -1,4 +1,5 @@
 #include "app/config.h"
+#include "audio/output_sound.h"
 #include "term/screen.h"
 #include "term/windows_args.h"
 #include "ui/cpu_activity.h"
@@ -12,6 +13,79 @@ using namespace sci;
         if (!(expr))                                                                                       \
             throw std::runtime_error("line " + std::to_string(__LINE__) + ": " #expr);                     \
     } while (false)
+static void testOutputSound() {
+    using namespace std::chrono_literals;
+    SoundTime start{}, now = start;
+    TabOutputSound tab(start);
+    OutputSoundGate gate;
+    auto play = [&](bool printable, bool focused = true, bool alternate = false) {
+        tab.output(now, printable, alternate);
+        return gate.shouldPlay(tab.take(), "smart", focused ? std::optional{start} : std::nullopt, now);
+    };
+    tab.submitted(now);
+    int sounds = 0;
+    for (int i = 0; i < 100; ++i) {
+        now += 100ms;
+        sounds += play(true);
+    }
+    CHECK(sounds == 1);
+    now += 2s;
+    CHECK(play(true));
+    now += 2s;
+    CHECK(!play(true, false));
+    now += 100ms;
+    CHECK(!play(true));
+    now += 1500ms;
+    CHECK(!play(false));
+    tab.submitted(now);
+    now += 2s;
+    CHECK(play(false));
+    now += 10ms;
+    tab.submitted(now);
+    CHECK(!play(true));
+    now += 500ms;
+    CHECK(!play(true));
+    tab.submitted(now);
+    now += 2001ms;
+    CHECK(!play(false));
+    now += 1500ms;
+    CHECK(play(true, true, true));
+    now += 3s;
+    CHECK(!play(true, true, true));
+    now += 2s;
+    tab.output(now, true, false);
+    CHECK(!gate.shouldPlay(tab.take(), "smart", now + 1ms, now + 1ms));
+    tab.output(now, false, false);
+    auto events = tab.take();
+    CHECK(!gate.shouldPlay(events, "off", start, now));
+    CHECK(gate.shouldPlay(events, "always", std::nullopt, now));
+    CHECK(!gate.shouldPlay(tab.take(), "always", start, now + 1s));
+    TabOutputSound other(now);
+    other.submitted(now);
+    other.output(now, true, false);
+    CHECK(!gate.shouldPlay(other.take(), "smart", start, now));
+    now += 2s;
+    other.output(now, false, false);
+    CHECK(!gate.shouldPlay(other.take(), "smart", start, now));
+    now += 1ms;
+    other.output(now, true, false);
+    CHECK(!gate.shouldPlay(other.take(), "smart", start, now));
+    now += 1500ms;
+    other.output(now, false, false, true);
+    CHECK(!gate.shouldPlay(other.take(), "smart", start, now));
+    now += 1ms;
+    other.output(now, true, false);
+    CHECK(gate.shouldPlay(other.take(), "smart", start, now));
+
+    Screen screen;
+    CHECK(!screen.feed("\033[?25l\r\n\033[3;"));
+    CHECK(!screen.feed("4H\033]2;spinner"));
+    CHECK(!screen.feed(" title\a\033Pignored text\033\\"));
+    CHECK(!screen.feed("\xe4\xb8") && screen.incompleteSequence());
+    CHECK(screen.feed("\xad") && !screen.incompleteSequence());
+    CHECK(screen.feed("\033[1Gworking"));
+}
+
 static void testWindowsArguments() {
     for (auto token : {L"cmd.exe", L"/d", L"/c", L"echo", L"ok"})
         CHECK(quoteWindowsArg(token) == token);
@@ -24,9 +98,53 @@ static void testWindowsArguments() {
     CHECK(quoteWindowsArg(LR"(a\\"b)") == LR"("a\\\\\"b")");
 }
 
+static void testUnicodeCells() {
+    Screen s(10, 3);
+    s.feed("中文測試");
+    CHECK(s.x == 8 && s.text(0, 0, 8) == "中文測試");
+    CHECK(s.text(0, 1, 2) == "中");
+    for (int i = 1; i < 8; i += 2)
+        CHECK(s.row(0)[i].ch == 0);
+    s.feed("\033[1;2HX");
+    CHECK(s.x == 2 && s.text(0, 0, 8) == " X文測試");
+    s.feed("\033[1;10H日");
+    CHECK(s.x == 2 && s.y == 1 && s.text(1, 0, 2) == "日");
+    s.feed("e\u0301\u0327");
+    CHECK(s.x == 3 && s.text(1, 2, 3) == "e\u0301\u0327");
+    s.feed("本\U000e0100");
+    CHECK(s.x == 5 && s.text(1, 3, 5) == "本\U000e0100");
+    s.feed("\033[2;2H\033[X");
+    CHECK(s.text(1, 0, 3) == "  e\u0301\u0327");
+    s.feed("\033[2;1H\033[@");
+    CHECK(s.text(1, 3, 6) == "e\u0301\u0327本\U000e0100");
+    s.feed("\033[2;5H\033[P");
+    CHECK(s.text(1, 3, 6) == "e\u0301\u0327  ");
+    s.feed("\033[H中文\033[1;2H\033[@");
+    CHECK(s.text(0, 0, 5) == "   文");
+    s.feed("\033[H中文\033[2D\033[X");
+    CHECK(s.text(0, 0, 4) == "中  ");
+    s.feed("\033[H中");
+    s.resize(1, 3);
+    CHECK(s.text(0, 0, 1) == " ");
+    Screen edge(4, 1);
+    edge.feed("abc日");
+    CHECK(edge.x == 2 && edge.text(0, 0, 2) == "日");
+    edge.feed("\033[?7l\r1234\u0301");
+    CHECK(edge.text(0, 0, 4) == "1234\u0301");
+    edge.feed("\rAB中\r\n");
+    edge.resize(3, 1);
+    CHECK(edge.text(0, 0, 3, 1) == "AB ");
+    CHECK(cellWidth(0xf880) == 1);
+    CHECK(cellWidth(0x1161) == 0 && cellWidth(0xd7cb) == 0 && cellWidth(0x200d) == 0);
+    CHECK(!visibleMark(0x200d) && !visibleMark(0xe0100) && visibleMark(0x0301));
+    CHECK(cellWidth(0x20dd) == 0 && cellWidth(0x20000) == 2 && cellWidth(0xff76) == 1);
+}
+
 int main(int argc, char **argv) try {
     CHECK(argc == 2);
     testWindowsArguments();
+    testOutputSound();
+    testUnicodeCells();
     Screen s(5, 4, 2);
     s.feed("abcdef");
     CHECK(s.x == 1 && s.y == 1 && s.text(0, 0, 5) == "abcde");
@@ -78,12 +196,13 @@ int main(int argc, char **argv) try {
     Screen compact(40, 2, 2);
     compact.feed("X\xcc\x81\xef\xb8\x8f\033[48;2;255;255;255m \033[0m\r\nB\r\n");
     auto visible = compact.rowContent(0, 1);
-    Row captured(visible.begin(), visible.end());
+    Row captured;
+    captured.copyPrefix(compact.row(0, 1), visible.size());
     CHECK(captured.size() == 2 && captured[1].attr.bg == (direct | 0xffffff));
-    CHECK(rowText(captured, 0, 4) == "X\xef\xb8\x8f   ");
+    CHECK(rowText(captured, 0, 4) == "X\xcc\x81\xef\xb8\x8f   ");
     CHECK(compact.rowContent(0, 0).size() == 1 && compact.rowContent(1, 0).empty());
     CHECK(rowText(captured, 3, 5) == "  ");
-    CHECK(compact.row(0, 1).size() == 2 && compact.row(0, 1)[0].combining() == 0xfe0f);
+    CHECK(compact.row(0, 1).size() == 2 && compact.row(0, 1).marksAt(0) == U"\u0301\ufe0f");
     CHECK(compact.row(0, 1)[1].attr.bg == (direct | 0xffffff));
     CHECK(compact.text(0, 2, 5, 1) == "   ");
     compact.feed("C\r\nD\r\n");
@@ -110,13 +229,18 @@ int main(int argc, char **argv) try {
         }
     } cleanup{file};
     auto config = Settings::load(file);
-    CHECK(fs::is_regular_file(file) && config.scrollback == 5000);
+    CHECK(fs::is_regular_file(file) && config.scrollback == 5000 && config.stdoutSound == "smart");
+    CHECK(Json::object().get<Settings>().stdoutSound == "smart");
+    config.stdoutSound = "off";
     config.shellArgs = {"one argument", "two"};
     config.fps = 12;
     config.idleFps = 40;
     config.save(file);
     auto saved = Settings::load(file);
-    CHECK(saved.shellArgs == config.shellArgs && saved.idleFps == 12);
+    CHECK(saved.shellArgs == config.shellArgs && saved.idleFps == 12 && saved.stdoutSound == "off");
+    saved.stdoutSound = "invalid";
+    saved.validate();
+    CHECK(saved.stdoutSound == "smart");
     std::vector<CpuGraph> graphs;
     sampleCpuGraphs(graphs, std::array{0., 100., 10., 20., 30., 70., 100., 100.}, 0);
     CHECK(graphs.size() == 4 && graphs.front().label == "CORES 1-2" && graphs.back().label == "CORES 7-8");

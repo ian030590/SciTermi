@@ -2,6 +2,7 @@
 #include "app/config.h"
 #include "cpu_activity.h"
 #include "terminal.h"
+#include "system_font.h"
 #include "audio/audio.h"
 #include "sys/stats.h"
 #include <imgui.h>
@@ -12,12 +13,18 @@ namespace sci {
 struct Rect;
 struct Fonts {
     ImFont *ui = nullptr, *light = nullptr, *mono = nullptr, *code = nullptr;
+    std::vector<SystemFont> bundled, fallback;
+    std::string fontLocale;
     void load(const Assets &, float scale);
+    void setDensity(float scale);
+  private:
+    float density = 0;
 };
 class Dashboard {
   public:
     Dashboard(GLFWwindow *, Assets &, Settings, Fonts &, fs::path config = Settings::path());
-    bool frame(std::span<const KeyEvent> input = {}, bool reusePanels = false);
+    bool frame(std::span<const KeyEvent> input = {}, bool reusePanels = false,
+               std::optional<SoundTime> focusedSince = std::nullopt);
     double floodRemaining() const { return tabs[active]->floodRemaining(); }
     int fps() const { return settings.fps; }
     int visualTicks() const { return blinkingCursor || (globeVisible && settings.idleFps >= 2) ? 2 : 1; }
@@ -39,7 +46,8 @@ class Dashboard {
     bool panelFocus = false, keyboardOpen = false;
     bool boot, settingsOpen = false, processOpen = false, requestSettings = false, requestProcesses = false;
     int virtualMods = 0;
-    double opened = 0, lastSound = -1;
+    double opened = 0;
+    OutputSoundGate stdoutGate;
     std::string argsJson, error, settingsError;
     char32_t deadKey = 0;
     bool greekKey = false;

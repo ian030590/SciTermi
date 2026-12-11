@@ -4,6 +4,7 @@
 #ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
 extern "C" bool sciWindowOccluded(GLFWwindow *window);
+extern "C" bool sciWindowComposing(GLFWwindow *window);
 #elif defined(_WIN32)
 #include <windows.h>
 #include <shellapi.h>
@@ -17,11 +18,13 @@ extern "C" bool sciWindowOccluded(GLFWwindow *window);
 #include <chrono>
 #include <condition_variable>
 #include <iostream>
+#include <utility>
 #include <fstream>
 
 namespace sci {
 struct Input {
     bool dirty = true, focused = false, iconified = false;
+    std::optional<SoundTime> focusedSince;
     const char *benchState = nullptr;
     void recordWindow(GLFWwindow *w) const {
         if (benchState) {
@@ -30,7 +33,7 @@ struct Input {
             std::ofstream(benchState) << focused << ' ' << iconified << ' ' << width << ' ' << height << '\n';
         }
     }
-    int mods = 0;
+    int textMods = 0;
     ImVec2 toPoints{1, 1};
     std::vector<KeyEvent> keys;
     static Input &of(GLFWwindow *w) { return *static_cast<Input *>(glfwGetWindowUserPointer(w)); }
@@ -38,7 +41,22 @@ struct Input {
 static int selftest(Assets &assets) {
     ImGui::CreateContext();
     Fonts fonts;
+    ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
     fonts.load(assets, 1);
+    std::cout << "CJK locale: " << fonts.fontLocale << '\n';
+    for (const auto &face : fonts.fallback)
+        std::cout << "CJK fallback: " << face.faceName << " at " << pathText(face.path)
+                  << " (face " << face.index << ")\n";
+    if (fonts.fallback.empty() || !fonts.mono->IsGlyphInFont(U'中'))
+        std::cout << "No system Chinese font found; missing glyphs use a visible replacement.\n";
+    for (auto font : {fonts.ui, fonts.light, fonts.mono, fonts.code}) {
+        auto baked = font->GetFontBaked(font->LegacySize);
+        for (char32_t ch : std::u32string_view(U"中あ한\u0378")) {
+            auto glyph = font->IsGlyphInFont(ch) ? baked->FindGlyphNoFallback(ch) : baked->FindGlyph(ch);
+            if (!glyph || !glyph->Visible)
+                throw std::runtime_error("CJK glyph or replacement failed to rasterize");
+        }
+    }
     ImGui::DestroyContext();
     Audio::verify(assets.root);
     std::cout << assets.themes.size() << " themes, " << assets.layouts.size()
@@ -156,9 +174,10 @@ int main(int argc, char **argv) try {
     glfwGetWindowSize(window, &ww, &wh);
     glfwGetFramebufferSize(window, &fw, &fh);
     sci::Fonts fonts;
-    fonts.load(assets, std::max({1.f, sx, sy, float(fw) / std::max(1, ww)}));
     sci::Input input;
     input.focused = glfwGetWindowAttrib(window, GLFW_FOCUSED);
+    if (input.focused)
+        input.focusedSince = sci::SoundClock::now();
     input.iconified = glfwGetWindowAttrib(window, GLFW_ICONIFIED);
     input.benchState = benchState;
     input.recordWindow(window);
@@ -166,6 +185,7 @@ int main(int argc, char **argv) try {
     glfwSetWindowFocusCallback(window, [](GLFWwindow *w, int focused) {
         auto &in = sci::Input::of(w);
         in.focused = focused;
+        in.focusedSince = focused ? std::optional{sci::SoundClock::now()} : std::nullopt;
         in.recordWindow(w);
         in.dirty = true;
     });
@@ -178,14 +198,30 @@ int main(int argc, char **argv) try {
     glfwSetKeyCallback(window, [](GLFWwindow *w, int key, int, int action, int mods) {
         auto &input = sci::Input::of(w);
         input.dirty = true;
-        input.mods = mods;
+        // Shortcut modifiers belong to the next character from this printable key.
+        // An IME may deliver the rest of a commit without any further key events.
+        input.textMods = action != GLFW_RELEASE && key >= GLFW_KEY_SPACE && key <= GLFW_KEY_GRAVE_ACCENT
+                             ? mods : 0;
+#ifdef __APPLE__
+        if (sciWindowComposing(w)) {
+            input.textMods = 0;
+            return;
+        }
+#endif
         if (action != GLFW_RELEASE)
-            input.keys.push_back({key, mods, 0});
+            input.keys.push_back({key, mods, 0, action == GLFW_REPEAT});
     });
     glfwSetCharCallback(window, [](GLFWwindow *w, unsigned c) {
         auto &input = sci::Input::of(w);
         input.dirty = true;
-        input.keys.push_back({0, input.mods, c});
+        int mods = std::exchange(input.textMods, 0);
+        if ((mods & GLFW_MOD_CONTROL) && !(mods & GLFW_MOD_ALT) && !input.keys.empty()) {
+            int key = input.keys.back().key;
+            unsigned base = c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+            if (base != unsigned(key))
+                mods = 0;
+        }
+        input.keys.push_back({0, mods, c});
     });
     glfwSetScrollCallback(window, [](GLFWwindow *w, double, double) { sci::Input::of(w).dirty = true; });
     glfwSetMouseButtonCallback(window,
@@ -193,6 +229,7 @@ int main(int argc, char **argv) try {
     glfwSetWindowRefreshCallback(window, [](GLFWwindow *w) { sci::Input::of(w).dirty = true; });
     if (!ImGui_ImplGlfw_InitForOpenGL(window, true) || !ImGui_ImplOpenGL3_Init("#version 330 core"))
         throw std::runtime_error("Renderer initialization failed");
+    fonts.load(assets, std::max({1.f, sx, sy, float(fw) / std::max(1, ww)}));
     glfwSetCursorPosCallback(window, [](GLFWwindow *w, double x, double y) {
         auto &input = sci::Input::of(w);
         input.dirty = true;
@@ -201,14 +238,13 @@ int main(int argc, char **argv) try {
     {
         if (!ImGui_ImplOpenGL3_CreateDeviceObjects())
             throw std::runtime_error("Cannot upload dashboard resources");
-        io.Fonts->ClearTexData();
-        io.Fonts->ClearInputData();
         sci::Dashboard app(window, assets, settings, fonts, config);
         sci::RetainedFramebuffer retained;
         double previous = -100, nextVisual = 0, nextOutputFrame = 0;
         double inputUntil = -1;
         bool singleDrawList = false;
         while (!glfwWindowShouldClose(window)) {
+            input.textMods = 0;
             glfwPollEvents();
             if (glfwWindowShouldClose(window))
                 break;
@@ -273,6 +309,7 @@ int main(int argc, char **argv) try {
                     io.AddMousePosEvent(float(x) * input.toPoints.x, float(y) * input.toPoints.y);
                 }
             }
+            fonts.setDensity(std::max(1.f, io.DisplayFramebufferScale.x));
             ImGui::NewFrame();
             glfwGetFramebufferSize(window, &fw, &fh);
             bool reusePanels = false;
@@ -280,7 +317,7 @@ int main(int argc, char **argv) try {
                 reusePanels = retained.begin(fw, fh) && singleDrawList;
             else
                 retained.reset();
-            bool terminalOnly = app.frame(input.keys, reusePanels);
+            bool terminalOnly = app.frame(input.keys, reusePanels, input.focusedSince);
             int ticks = app.visualTicks();
             nextVisual = (std::floor(now * ticks) + 1) / ticks;
             input.keys.clear();

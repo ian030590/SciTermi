@@ -18,13 +18,22 @@ struct Attr {
 };
 struct Cell {
     char32_t ch : 21 = U' ';
-    char32_t mark : 8 = 0;
+    char32_t hasMarks : 1 = 0;
     Attr attr{};
-    char32_t combining() const { return !mark ? 0 : mark <= 112 ? 0x300 + mark - 1 : 0xfe00 + mark - 113; }
     bool operator==(const Cell &) const = default;
 };
 static_assert(sizeof(Cell) <= 12);
-using Row = std::vector<Cell>;
+struct Row : std::vector<Cell> {
+    using std::vector<Cell>::vector;
+    struct Marks { int col; std::u32string text; };
+    std::vector<Marks> marks;
+    void appendMark(int col, char32_t ch);
+    std::u32string_view marksAt(int col) const;
+    void editMarks(int col, int removed, int inserted);
+    void copyPrefix(const Row &, size_t count);
+};
+int cellWidth(char32_t ch);
+bool visibleMark(char32_t ch);
 std::string rowText(const Row &, int from, int to);
 void utf8(std::string &out, char32_t ch);
 
@@ -32,7 +41,9 @@ class Screen {
   public:
     Screen(int cols = 80, int rows = 24, int history = 5000);
     void resize(int cols, int rows);
-    void feed(std::string_view bytes);
+    // True if the parser emitted text (including a completed UTF-8 sequence).
+    bool feed(std::string_view bytes);
+    bool incompleteSequence() const { return needed != 0 || state != Ground; }
     const Row &row(int y, int offset = 0) const;
     std::span<const Cell> rowContent(int y, int offset) const;
     std::string text(int y, int from, int to, int offset = 0) const;
@@ -74,5 +85,7 @@ class Screen {
     void mode(int, bool);
     void osc();
     void erase(int, int, int);
+    void splitPair(Line &, int boundary);
+    void insertCells(int count);
 };
 } // namespace sci
