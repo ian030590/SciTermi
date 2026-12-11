@@ -41,7 +41,7 @@ jobs:
           esac
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${args[@]}"
       - run: cmake --build build --parallel
-      - run: ctest --test-dir build --output-on-failure
+      - run: ctest --test-dir build --verbose --output-on-failure
       - name: Asset and PTY selftest
         shell: bash
         run: |

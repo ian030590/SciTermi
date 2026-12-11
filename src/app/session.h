@@ -7,6 +7,7 @@
 namespace sci {
 struct Session {
     explicit Session(const Launch &, int scrollback, const std::function<void()> &wake);
+    ~Session();
     void send(std::string_view);
     void fit(int cols, int rows);
     std::mutex mutex;
@@ -18,5 +19,8 @@ struct Session {
     bool selected = false, dragging = false, mouseCaptured = false;
     int anchorX = 0, anchorY = 0, focusX = 0, focusY = 0;
     std::unique_ptr<Pty> pty;
+
+  private:
+    void flushReplies();
 };
 } // namespace sci

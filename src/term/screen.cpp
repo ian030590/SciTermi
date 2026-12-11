@@ -18,7 +18,7 @@ void utf8(std::string &s, char32_t c) {
 }
 Screen::Screen(int w, int h, int cap)
     : width(std::max(1, w)), height(std::max(1, h)), limit(std::max(0, cap)), bottom(height - 1),
-      lines(height, Row(width)), tabs(width) {
+      lines(height, Line(width)), tabs(width) {
     for (int i = 8; i < width; i += 8)
         tabs[i] = true;
 }
@@ -27,21 +27,20 @@ void Screen::resize(int w, int h) {
     h = std::max(1, h);
     if (width == w && height == h)
         return;
-    auto fit = [&](std::vector<Row> &page, int &cy, bool keepHistory) {
+    auto fit = [&](std::deque<Line> &page, int &cy, bool keepHistory) {
         int drop = std::max(0, cy - h + 1);
         if (keepHistory && limit)
             for (int i = 0; i < drop; ++i) {
-                history.push_back(std::move(page[i]));
-                ++scrollSerial;
-                if (int(history.size()) > limit)
-                    history.pop_front();
+                remember(page[i]);
             }
         if (drop)
             page.erase(page.begin(), page.begin() + drop);
         cy = std::clamp(cy - drop, 0, h - 1);
         page.resize(h);
-        for (auto &r : page)
+        for (auto &r : page) {
             r.resize(w);
+            r.used = std::min(r.used, r.size());
+        }
     };
     fit(lines, y, !alternate);
     if (alternate) {
@@ -64,7 +63,7 @@ void Screen::resize(int w, int h) {
 }
 const Row &Screen::row(int n, int offset) const {
     int index = n - std::clamp(offset, 0, historySize());
-    return index < 0 ? history[history.size() + index] : lines.at(index);
+    return index < 0 ? history[(oldest + history.size() + index) % history.size()] : lines.at(index);
 }
 std::string Screen::text(int n, int from, int to, int offset) const {
     std::string result;
@@ -72,29 +71,51 @@ std::string Screen::text(int n, int from, int to, int offset) const {
     for (int i = std::max(0, from); i < std::min({width, to, int(r.size())}); ++i) {
         if (r[i].ch)
             utf8(result, r[i].ch);
-        if (r[i].combining)
-            utf8(result, r[i].combining);
+        if (r[i].mark)
+            utf8(result, r[i].combining());
     }
+    int padding = std::min(width, to) - std::max({0, from, int(r.size())});
+    if (padding > 0)
+        result.append(padding, ' ');
     return result;
+}
+size_t Screen::historyCellBytes() const {
+    size_t bytes = 0;
+    for (const auto &r : history)
+        bytes += r.capacity() * sizeof(Cell);
+    return bytes;
+}
+void Screen::remember(const Line &line) {
+    size_t used = line.used;
+    while (used && line[used - 1] == Cell{})
+        --used;
+    bool full = int(history.size()) == limit;
+    Row &stored = full ? history[oldest] : history.emplace_back();
+    if (full)
+        oldest = (oldest + 1) % history.size();
+    if (stored.capacity() < used || stored.capacity() > 2 * used)
+        Row(line.begin(), line.begin() + used).swap(stored);
+    else
+        stored.assign(line.begin(), line.begin() + used);
+    ++scrollSerial;
 }
 void Screen::scroll(int count, bool down) {
     count = std::clamp(count, 0, bottom - top + 1);
     while (count--) {
-        if (!down && !alternate && top == 0 && bottom == height - 1 && limit) {
-            ++scrollSerial;
-            if (int(history.size()) == limit) {
-                // Reuse the evicted row's cell storage for the new bottom line.
-                lines.front().swap(history.front());
-                history.push_back(std::move(history.front()));
-                history.pop_front();
-            } else
-                history.push_back(std::move(lines.front()));
-        }
-        if (down)
+        if (!down && top == 0 && bottom == height - 1) {
+            if (!alternate && limit)
+                remember(lines.front());
+            Line recycled = std::move(lines.front());
+            lines.pop_front();
+            lines.push_back(std::move(recycled));
+        } else if (down)
             std::rotate(lines.begin() + top, lines.begin() + bottom, lines.begin() + bottom + 1);
         else
             std::rotate(lines.begin() + top, lines.begin() + top + 1, lines.begin() + bottom + 1);
-        lines[down ? top : bottom].assign(width, blank());
+        auto &r = lines[down ? top : bottom];
+        size_t countToClear = attr == Attr{} ? r.used : r.size();
+        std::fill_n(r.begin(), countToClear, blank());
+        r.used = attr == Attr{} ? 0 : r.size();
     }
 }
 void Screen::index() {
@@ -109,8 +130,10 @@ void Screen::put(char32_t ch) {
         int at = pending ? x : x - 1;
         if (at >= 0 && !lines[y][at].ch)
             --at;
-        if (at >= 0)
-            lines[y][at].combining = ch;
+        if (at >= 0) {
+            lines[y][at].mark = ch <= 0x36f ? 1 + ch - 0x300 : 113 + ch - 0xfe00;
+            lines[y].used = std::max(lines[y].used, size_t(at + 1));
+        }
         return;
     }
     if ((useG1 ? g1 : graphics) && ch >= 0x60 && ch <= 0x7e)
@@ -125,8 +148,11 @@ void Screen::put(char32_t ch) {
     }
     int advance = wide && x + 1 < width ? 2 : 1;
     auto &r = lines[y];
-    if (insert)
+    if (insert) {
         std::move_backward(r.begin() + x, r.end() - advance, r.end());
+        r.used = std::min(r.size(), r.used + advance);
+    }
+    r.used = std::max(r.used, size_t(x + advance));
     if (!r[x].ch && x > 0)
         r[x - 1] = blank();
     r[x] = {ch, 0, attr};
@@ -139,7 +165,12 @@ void Screen::put(char32_t ch) {
     x = std::min(x, width - 1);
 }
 void Screen::erase(int row, int first, int last) {
-    std::fill(lines[row].begin() + first, lines[row].begin() + last, blank());
+    auto &r = lines[row];
+    std::fill(r.begin() + first, r.begin() + last, blank());
+    if (attr != Attr{})
+        r.used = std::max(r.used, size_t(last));
+    else if (size_t(last) >= r.used)
+        r.used = std::min(r.used, size_t(first));
 }
 void Screen::mode(int n, bool on) {
     switch (n) {
@@ -153,6 +184,9 @@ void Screen::mode(int n, bool on) {
         break;
     case 7:
         wrap = on;
+        break;
+    case 12:
+        cursorBlink = on;
         break;
     case 25:
         cursor = on;
@@ -169,7 +203,7 @@ void Screen::mode(int n, bool on) {
                 primaryTop = top;
                 primaryBottom = bottom;
                 if (n == 1049 || lines.empty()) {
-                    lines.assign(height, Row(width));
+                    lines.assign(height, Line(width));
                     alternateX = alternateY = 0;
                 }
                 x = alternateX;
@@ -272,8 +306,10 @@ void Screen::csi(char command) {
         if (p[0] == 2)
             for (int i = 0; i < height; ++i)
                 erase(i, 0, width);
-        if (p[0] == 3)
+        if (p[0] == 3) {
             history.clear();
+            oldest = 0;
+        }
         break;
     case 'K':
         erase(y, p[0] == 0 ? x : 0, p[0] == 1 ? x + 1 : width);
@@ -283,6 +319,7 @@ void Screen::csi(char command) {
         break;
     case '@':
         n = std::min(width - x, n);
+        r.used = std::min(r.size(), r.used + n);
         std::move_backward(r.begin() + x, r.end() - n, r.end());
         erase(y, x, x + n);
         break;
@@ -391,7 +428,7 @@ void Screen::csi(char command) {
             else if (v >= 100 && v <= 107)
                 attr.bg = v - 100 + 8;
             else if ((v == 38 || v == 48) && i + 2 < count) {
-                int &colour = v == 38 ? attr.fg : attr.bg;
+                int colour = v == 38 ? attr.fg : attr.bg;
                 if (p[i + 1] == 5) {
                     colour = std::min(255, p[i + 2]);
                     i += 2;
@@ -400,6 +437,10 @@ void Screen::csi(char command) {
                              std::min(255, p[i + 4]);
                     i += 4;
                 }
+                if (v == 38)
+                    attr.fg = colour;
+                else
+                    attr.bg = colour;
             }
         }
         break;
@@ -412,7 +453,30 @@ void Screen::osc() {
     state = Ground;
 }
 void Screen::feed(std::string_view bytes) {
-    for (unsigned char c : bytes) {
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        unsigned char c = bytes[i];
+        if (state == Ground && !needed && c >= 32 && c < 127 && !pending && !insert &&
+            !(useG1 ? g1 : graphics)) {
+            auto &r = lines[y];
+            if (!r[x].ch && x > 0)
+                r[x - 1] = blank();
+            do {
+                r[x++] = {c, 0, attr};
+                if (x == width || i + 1 == bytes.size())
+                    break;
+                c = bytes[i + 1];
+                if (c < 32 || c >= 127)
+                    break;
+                ++i;
+            } while (true);
+            r.used = std::max(r.used, size_t(x));
+            if (x == width) {
+                pending = wrap;
+                --x;
+            } else if (!r[x].ch)
+                r[x] = blank();
+            continue;
+        }
         if (needed) {
             if ((c & 0xc0) == 0x80) {
                 code = (code << 6) | (c & 63);

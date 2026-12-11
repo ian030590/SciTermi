@@ -6,6 +6,7 @@
 #include "sys/stats.h"
 #include <imgui.h>
 #include <array>
+#include <ctime>
 struct GLFWwindow;
 namespace sci {
 struct Fonts {
@@ -14,17 +15,20 @@ struct Fonts {
 };
 class Dashboard {
   public:
-    Dashboard(GLFWwindow *, Assets &, Settings, Fonts &);
+    Dashboard(GLFWwindow *, Assets &, Settings, Fonts &, fs::path config = Settings::path());
     void frame(std::span<const KeyEvent> input = {});
     int fps() const { return settings.fps; }
-    int idleFps() const { return settings.idleFps; }
+    int visualTicks() const { return blinkingCursor || (globeVisible && settings.idleFps >= 2) ? 2 : 1; }
     bool animating() const;
+    float statsInterval() const { return settings.statsInterval; }
+    bool serviceAudio() { return audio.stopIfQuiet(); }
     std::atomic_bool changed = true;
 
   private:
     GLFWwindow *window;
     Assets &assets;
     Settings settings, draft;
+    fs::path configFile;
     Fonts &fonts;
     Audio audio;
     Monitor monitor;
@@ -40,7 +44,12 @@ class Dashboard {
     std::shared_ptr<const Snapshot> stats;
     std::array<double, 64> receive{}, transmit{};
     std::vector<CpuGraph> cpuGraphs;
+    std::time_t clockSecond = -1;
+    char clockText[16]{}, dateText[32]{};
     size_t historyIndex = 0;
+    std::vector<Point> projectedGlobe;
+    double globeTick = -1;
+    bool globeVisible = false, blinkingCursor = false;
     float columnScroll[2]{};
     void newTab();
     void fullscreen(bool);

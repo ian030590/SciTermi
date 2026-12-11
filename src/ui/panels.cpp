@@ -49,6 +49,20 @@ void Dashboard::drawInstruments(ImVec2 pos, ImVec2 extent, bool right) {
     scroll = std::clamp(scroll, 0.f, content - available);
     ImGui::PushClipRect(pos, lower, true);
     float y = pos.y - scroll;
+    if (!right) {
+        auto now = std::time(nullptr);
+        if (now != clockSecond) {
+            clockSecond = now;
+            std::tm tm{};
+#ifdef _WIN32
+            localtime_s(&tm, &now);
+#else
+            localtime_r(&now, &tm);
+#endif
+            std::strftime(clockText, sizeof(clockText), "%H:%M:%S", &tm);
+            std::strftime(dateText, sizeof(dateText), "%Y / %m / %d", &tm);
+        }
+    }
     for (int i = 0; i < sections; ++i) {
         Rect r{pos.x, y, extent.x,
                (content - (sections - 1) * 4) * (right ? rightFractions[i] : leftFractions[i])};
@@ -64,21 +78,12 @@ void Dashboard::drawInstruments(ImVec2 pos, ImVec2 extent, bool right) {
             c.text(x, body + n * size, fitted, value, t.fg);
         };
         if (!right) {
-            std::time_t now = std::time(nullptr);
-            std::tm tm{};
-#ifdef _WIN32
-            localtime_s(&tm, &now);
-#else
-            localtime_r(&now, &tm);
-#endif
-            char date[32];
-            std::strftime(date, sizeof(date), i == 0 ? "%H:%M:%S" : "%Y / %m / %d", &tm);
             switch (i) {
             case 0:
-                c.text(x, body - 2, std::min({bh + 1, inner / 4.7f, 48.f}), date, t.accent, fonts.light);
+                c.text(x, body - 2, std::min({bh + 1, inner / 4.7f, 48.f}), clockText, t.accent, fonts.light);
                 break;
             case 1: {
-                line(0, 4, date);
+                line(0, 4, dateText);
                 line(1, 4, s.os);
                 line(2, 4,
                      s.uptime < 0 ? "UPTIME  N/A"
@@ -157,6 +162,11 @@ void Dashboard::drawInstruments(ImVec2 pos, ImVec2 extent, bool right) {
             line(1, 3, s.interfaceName.empty() ? "Interface N/A" : s.interfaceName);
             line(2, 3, s.ip.empty() ? "IPv4  N/A" : s.ip);
         } else if (i == 1) {
+            globeVisible = body < lower.y && body + bh > pos.y;
+            if (!globeVisible) {
+                c.d->PopClipRect();
+                continue;
+            }
             float radius = std::max(1.f, std::min(inner, bh) * .45f);
             ImVec2 mid{x + inner * .5f, body + bh * .5f};
             c.d->AddCircleFilled(mid, radius, colour(t.globeBase, 115), 64);
@@ -167,14 +177,23 @@ void Dashboard::drawInstruments(ImVec2 pos, ImVec2 extent, bool right) {
                              {mid.x + radius * std::cos(angle), mid.y - radius * std::sin(angle)},
                              colour(t.accent, 32));
             }
-            double time = glfwGetTime() * .12;
-            float cs = float(std::cos(time)), sn = float(std::sin(time));
-            for (auto &p : assets.globe) {
-                float z = p.x * sn + p.z * cs;
-                if (z <= 0)
-                    continue;
-                ImVec2 at{mid.x + (p.x * cs - p.z * sn) * radius, mid.y - p.y * radius};
-                c.d->AddRectFilled(at, {at.x + 1.45f, at.y + 1.45f}, colour(t.globe, 80 + int(170 * z)));
+            double tick = std::floor(glfwGetTime() * std::min(2, settings.idleFps));
+            if (tick != globeTick) {
+                globeTick = tick;
+                double angle = tick * .12 / std::min(2, settings.idleFps);
+                float cs = float(std::cos(angle)), sn = float(std::sin(angle));
+                projectedGlobe.clear();
+                for (const auto &p : assets.globe) {
+                    float z = p.x * sn + p.z * cs;
+                    if (z > 0)
+                        projectedGlobe.push_back({p.x * cs - p.z * sn, p.y, z});
+                }
+            }
+            int points = static_cast<int>(projectedGlobe.size());
+            c.d->PrimReserve(points * 6, points * 4);
+            for (const auto &p : projectedGlobe) {
+                ImVec2 at{mid.x + p.x * radius, mid.y - p.y * radius};
+                c.d->PrimRect(at, {at.x + 1.45f, at.y + 1.45f}, colour(t.globe, 80 + int(170 * p.z)));
             }
         } else {
             line(0, 5, "RX   " + amount(s.rxRate) + "/s");

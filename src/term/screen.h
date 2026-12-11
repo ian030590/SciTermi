@@ -10,13 +10,19 @@ namespace sci {
 constexpr int direct = 1 << 24;
 enum Style { Bold = 1, Dim = 2, Italic = 4, Underline = 8, Inverse = 16 };
 struct Attr {
-    int fg = -1, bg = -1, flags = 0;
+    int32_t fg : 26 = -1;
+    int32_t bg : 26 = -1;
+    int32_t flags : 6 = 0;
     bool operator==(const Attr &) const = default;
 };
 struct Cell {
-    char32_t ch = U' ', combining = 0;
+    char32_t ch : 21 = U' ';
+    char32_t mark : 8 = 0;
     Attr attr{};
+    char32_t combining() const { return !mark ? 0 : mark <= 112 ? 0x300 + mark - 1 : 0xfe00 + mark - 113; }
+    bool operator==(const Cell &) const = default;
 };
+static_assert(sizeof(Cell) <= 12);
 using Row = std::vector<Cell>;
 void utf8(std::string &out, char32_t ch);
 
@@ -27,11 +33,12 @@ class Screen {
     void feed(std::string_view bytes);
     const Row &row(int y, int offset = 0) const;
     std::string text(int y, int from, int to, int offset = 0) const;
+    size_t historyCellBytes() const;
     int cols() const { return width; }
     int rows() const { return height; }
     int historySize() const { return alternate ? 0 : static_cast<int>(history.size()); }
     int x = 0, y = 0;
-    bool cursor = true, bracketPaste = false, appCursor = false, sgrMouse = false, alternate = false;
+    bool cursor = true, cursorBlink = false, bracketPaste = false, appCursor = false, sgrMouse = false, alternate = false;
     int mouseMode = 0;
     uint64_t scrollSerial = 0;
     std::string title, replies;
@@ -46,11 +53,17 @@ class Screen {
          useG1 = false;
     char charsetTarget = '(';
     Attr attr, savedAttr, primaryAttr;
-    std::vector<Row> lines, primary;
+    struct Line : Row {
+        using Row::Row;
+        size_t used = 0;
+    };
+    std::deque<Line> lines, primary;
     std::deque<Row> history;
+    size_t oldest = 0;
     std::vector<bool> tabs;
     std::string sequence;
     Cell blank() const { return {U' ', 0, attr}; }
+    void remember(const Line &);
     void put(char32_t);
     void scroll(int count, bool down);
     void index();

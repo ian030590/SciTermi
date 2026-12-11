@@ -2,9 +2,15 @@
 #include <GLFW/glfw3.h>
 #ifdef __APPLE__
 #include <CoreGraphics/CoreGraphics.h>
+#elif defined(_WIN32)
+#include <windows.h>
+#include <shellapi.h>
 #endif
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <chrono>
 #include <condition_variable>
 #include <iostream>
@@ -12,7 +18,15 @@
 
 namespace sci {
 struct Input {
-    bool dirty = true;
+    bool dirty = true, focused = false, iconified = false;
+    const char *benchState = nullptr;
+    void recordWindow(GLFWwindow *w) const {
+        if (benchState) {
+            int width, height;
+            glfwGetFramebufferSize(w, &width, &height);
+            std::ofstream(benchState) << focused << ' ' << iconified << ' ' << width << ' ' << height << '\n';
+        }
+    }
     int mods = 0;
     ImVec2 toPoints{1, 1};
     std::vector<KeyEvent> keys;
@@ -59,6 +73,22 @@ static int selftest(Assets &assets) {
 }
 } // namespace sci
 int main(int argc, char **argv) try {
+    std::filesystem::path config;
+    if (argc == 3 && std::string_view(argv[1]) == "--config" && *argv[2]) {
+#ifdef _WIN32
+        int count;
+        auto wide = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (wide && count == 3)
+            config = wide[2];
+        LocalFree(wide);
+        if (config.empty())
+            throw std::runtime_error("Invalid configuration path");
+#else
+        config = sci::utfPath(argv[2]);
+#endif
+        config = std::filesystem::absolute(config);
+    } else if (argc != 1 && !(argc == 2 && std::string_view(argv[1]) == "--selftest"))
+        throw std::runtime_error("Usage: scitermi [--config <path> | --selftest]");
     sci::Assets assets(sci::Assets::locate());
     if (argc == 2 && std::string_view(argv[1]) == "--selftest")
         return sci::selftest(assets);
@@ -75,7 +105,16 @@ int main(int argc, char **argv) try {
     struct Glfw {
         ~Glfw() { glfwTerminate(); }
     } glfw;
-    auto settings = sci::Settings::load();
+    if (config.empty())
+        config = sci::Settings::path();
+    auto settings = sci::Settings::load(config);
+    const char *benchState = argc == 3 ? std::getenv("SCITERMI_BENCH_WINDOW_STATE") : nullptr;
+    if (benchState && std::getenv("SCITERMI_BENCH_KEEP_FULLSCREEN"))
+        glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
+    glfwWindowHint(GLFW_DEPTH_BITS, 0);
+    glfwWindowHint(GLFW_STENCIL_BITS, 0);
+    glfwWindowHint(GLFW_SAMPLES, 0);
+    glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_TRUE);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -104,7 +143,23 @@ int main(int argc, char **argv) try {
     sci::Fonts fonts;
     fonts.load(assets, std::max({1.f, sx, sy, float(fw) / std::max(1, ww)}));
     sci::Input input;
+    input.focused = glfwGetWindowAttrib(window, GLFW_FOCUSED);
+    input.iconified = glfwGetWindowAttrib(window, GLFW_ICONIFIED);
+    input.benchState = benchState;
+    input.recordWindow(window);
     glfwSetWindowUserPointer(window, &input);
+    glfwSetWindowFocusCallback(window, [](GLFWwindow *w, int focused) {
+        auto &in = sci::Input::of(w);
+        in.focused = focused;
+        in.recordWindow(w);
+        in.dirty = true;
+    });
+    glfwSetWindowIconifyCallback(window, [](GLFWwindow *w, int iconified) {
+        auto &in = sci::Input::of(w);
+        in.iconified = iconified;
+        in.recordWindow(w);
+        in.dirty = true;
+    });
     glfwSetKeyCallback(window, [](GLFWwindow *w, int key, int, int action, int mods) {
         auto &input = sci::Input::of(w);
         input.dirty = true;
@@ -129,24 +184,38 @@ int main(int argc, char **argv) try {
         ImGui_ImplGlfw_CursorPosCallback(w, x * input.toPoints.x, y * input.toPoints.y);
     });
     {
-        sci::Dashboard app(window, assets, settings, fonts);
-        double previous = -1;
+        if (!ImGui_ImplOpenGL3_CreateDeviceObjects())
+            throw std::runtime_error("Cannot upload dashboard resources");
+        io.Fonts->ClearTexData();
+        io.Fonts->ClearInputData();
+        sci::Dashboard app(window, assets, settings, fonts, config);
+        double previous = -100, nextVisual = 0;
         while (!glfwWindowShouldClose(window)) {
-            double now = glfwGetTime();
-            if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
-                glfwWaitEventsTimeout(.5);
+            glfwPollEvents();
+            if (glfwWindowShouldClose(window))
+                break;
+            bool soundPlaying = app.serviceAudio();
+            if (input.iconified) {
+                if (soundPlaying)
+                    glfwWaitEventsTimeout(.25);
+                else
+                    glfwWaitEvents();
                 continue;
             }
-            double period =
-                1. / (input.dirty || app.animating() || app.changed.load() ? app.fps() : app.idleFps());
-            if (now - previous < period) {
-                glfwWaitEventsTimeout(period - (now - previous));
-                // Input callbacks feed ImGui's queue before the next frame.
+            double now = glfwGetTime();
+            double deadline = previous + app.statsInterval();
+            if (input.focused) {
+                bool active = input.dirty || app.changed.load() || app.animating();
+                deadline = previous + 1. / app.fps();
+                if (!active)
+                    deadline = std::max(deadline, nextVisual);
+            }
+            if (now < deadline) {
+                glfwWaitEventsTimeout(deadline - now);
                 continue;
             }
             app.changed = false;
             previous = now;
-            glfwPollEvents();
             input.dirty = false;
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplGlfw_NewFrame();
@@ -166,6 +235,8 @@ int main(int argc, char **argv) try {
             }
             ImGui::NewFrame();
             app.frame(input.keys);
+            int ticks = app.visualTicks();
+            nextVisual = (std::floor(now * ticks) + 1) / ticks;
             input.keys.clear();
             ImGui::Render();
             glfwGetFramebufferSize(window, &fw, &fh);

@@ -119,10 +119,20 @@ class UnixPty final : public Pty {
                     while (read(notify[0], buffer, sizeof(buffer)) > 0) {
                     }
                 if (fd[0].revents & (POLLIN | POLLHUP | POLLERR)) {
-                    auto n = read(master, buffer, sizeof(buffer));
-                    if (n > 0)
-                        out({buffer, size_t(n)});
-                    else if (n == 0 || (errno != EAGAIN && errno != EINTR))
+                    size_t used = 0;
+                    bool eof = false;
+                    for (int reads = 0; reads < 32 && used < sizeof(buffer); ++reads) {
+                        ssize_t n = read(master, buffer + used, sizeof(buffer) - used);
+                        if (n > 0) {
+                            used += size_t(n);
+                        } else {
+                            eof = n == 0 || (errno != EAGAIN && errno != EINTR);
+                            break;
+                        }
+                    }
+                    if (used)
+                        out({buffer, used});
+                    if (eof)
                         break;
                 }
                 if (fd[0].revents & POLLOUT) {

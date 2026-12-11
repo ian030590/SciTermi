@@ -2,21 +2,39 @@
 namespace sci {
 Session::Session(const Launch &launch, int history, const std::function<void()> &wake)
     : screen(launch.cols, launch.rows, history), directory(launch.cwd) {
-    pty = Pty::open(
+    auto child = Pty::open(
         launch,
         [this, wake](auto bytes) {
             {
                 std::lock_guard guard(mutex);
                 screen.feed(bytes);
+                flushReplies();
             }
-            dirty = true;
-            wake();
+            if (!dirty.exchange(true))
+                wake();
         },
         [this, wake] {
             ended = true;
             dirty = true;
             wake();
         });
+    std::lock_guard guard(mutex);
+    pty = std::move(child);
+    flushReplies();
+}
+Session::~Session() {
+    // Join the reader outside its screen lock.
+    std::unique_ptr<Pty> child;
+    {
+        std::lock_guard guard(mutex);
+        child = std::move(pty);
+    }
+}
+void Session::flushReplies() {
+    if (pty && !screen.replies.empty()) {
+        pty->write(screen.replies);
+        screen.replies.clear();
+    }
 }
 void Session::send(std::string_view s) {
     if (ended)

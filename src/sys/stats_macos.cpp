@@ -10,12 +10,39 @@
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <ctime>
+#include <unordered_map>
 
 namespace sci {
 static std::string sysString(const char *key) {
     char buf[256]{};
     size_t len = sizeof(buf);
     return sysctlbyname(key, buf, &len, nullptr, 0) == 0 ? buf : "N/A";
+}
+static std::string powerSource() {
+    std::string power = "N/A";
+    if (auto info = IOPSCopyPowerSourcesInfo()) {
+        auto source = IOPSGetProvidingPowerSourceType(info);
+        if (source)
+            power = CFEqual(source, CFSTR(kIOPSACPowerValue)) ? "AC" : "Battery";
+        if (auto list = IOPSCopyPowerSourcesList(info)) {
+            if (CFArrayGetCount(list) > 0) {
+                auto desc = IOPSGetPowerSourceDescription(info, CFArrayGetValueAtIndex(list, 0));
+                if (desc) {
+                    auto cap = static_cast<CFNumberRef>(
+                        CFDictionaryGetValue(desc, CFSTR(kIOPSCurrentCapacityKey)));
+                    auto max =
+                        static_cast<CFNumberRef>(CFDictionaryGetValue(desc, CFSTR(kIOPSMaxCapacityKey)));
+                    int a = 0, b = 0;
+                    if (cap && max && CFNumberGetValue(cap, kCFNumberIntType, &a) &&
+                        CFNumberGetValue(max, kCFNumberIntType, &b) && b)
+                        power += " " + std::to_string(100 * a / b) + "%";
+                }
+            }
+            CFRelease(list);
+        }
+        CFRelease(info);
+    }
+    return power;
 }
 void sampleOS(Snapshot &s, int pid) {
     static const std::string model = sysString("hw.model"),
@@ -70,6 +97,16 @@ void sampleOS(Snapshot &s, int pid) {
     int n = proc_listpids(PROC_ALL_PIDS, 0, nullptr, 0) / int(sizeof(int));
     std::vector<int> ids(n + 128);
     n = proc_listpids(PROC_ALL_PIDS, 0, ids.data(), int(ids.size() * sizeof(int))) / int(sizeof(int));
+    static thread_local std::unordered_map<int, std::string> restrictedNames;
+    static thread_local std::string power;
+    static thread_local std::chrono::steady_clock::time_point nextRefresh;
+    auto now = std::chrono::steady_clock::now();
+    if (now >= nextRefresh) {
+        restrictedNames.clear();
+        power = powerSource();
+        nextRefresh = now + std::chrono::seconds(5);
+    }
+    s.processes.reserve(std::max(0, n));
     for (int i = 0; i < n; ++i) {
         if (!ids[i])
             continue;
@@ -79,9 +116,13 @@ void sampleOS(Snapshot &s, int pid) {
                                    (info.ptinfo.pti_total_user + info.ptinfo.pti_total_system) * 1e-9, -1,
                                    info.ptinfo.pti_resident_size});
         else {
-            char name[256]{};
-            proc_name(ids[i], name, sizeof(name));
-            s.processes.push_back({ids[i], *name ? name : "N/A"});
+            auto [it, added] = restrictedNames.try_emplace(ids[i]);
+            if (added) {
+                char name[256]{};
+                proc_name(ids[i], name, sizeof(name));
+                it->second = *name ? name : "N/A";
+            }
+            s.processes.push_back({ids[i], it->second});
         }
     }
     proc_vnodepathinfo vnode{};
@@ -110,27 +151,6 @@ void sampleOS(Snapshot &s, int pid) {
             }
         freeifaddrs(list);
     }
-    if (auto info = IOPSCopyPowerSourcesInfo()) {
-        auto source = IOPSGetProvidingPowerSourceType(info);
-        if (source)
-            s.power = CFEqual(source, CFSTR(kIOPSACPowerValue)) ? "AC" : "Battery";
-        if (auto list = IOPSCopyPowerSourcesList(info)) {
-            if (CFArrayGetCount(list) > 0) {
-                auto desc = IOPSGetPowerSourceDescription(info, CFArrayGetValueAtIndex(list, 0));
-                if (desc) {
-                    auto cap = static_cast<CFNumberRef>(
-                        CFDictionaryGetValue(desc, CFSTR(kIOPSCurrentCapacityKey)));
-                    auto max =
-                        static_cast<CFNumberRef>(CFDictionaryGetValue(desc, CFSTR(kIOPSMaxCapacityKey)));
-                    int a = 0, b = 0;
-                    if (cap && max && CFNumberGetValue(cap, kCFNumberIntType, &a) &&
-                        CFNumberGetValue(max, kCFNumberIntType, &b) && b)
-                        s.power += " " + std::to_string(100 * a / b) + "%";
-                }
-            }
-            CFRelease(list);
-        }
-        CFRelease(info);
-    }
+    s.power = power;
 }
 } // namespace sci

@@ -10,7 +10,7 @@
 namespace sci {
 struct Audio::Bank {
     ma_engine engine{};
-    bool ready = false;
+    bool ready = false, running = false;
     std::map<std::string, std::unique_ptr<ma_sound>, std::less<>> sounds;
     ~Bank() {
         for (auto &[_, s] : sounds)
@@ -25,7 +25,9 @@ void Audio::configure(const std::filesystem::path &root, bool on, float volume) 
     enabled = on;
     if (on && !bank) {
         bank = std::make_unique<Bank>();
-        if (ma_engine_init(nullptr, &bank->engine) != MA_SUCCESS) {
+        auto config = ma_engine_config_init();
+        config.noAutoStart = MA_TRUE;
+        if (ma_engine_init(&config, &bank->engine) != MA_SUCCESS) {
             std::cerr << "Audio output unavailable\n";
             return;
         }
@@ -35,17 +37,19 @@ void Audio::configure(const std::filesystem::path &root, bool on, float volume) 
                 auto sound = std::make_unique<ma_sound>();
                 auto path = e.path().u8string();
                 if (ma_sound_init_from_file(&bank->engine, reinterpret_cast<const char *>(path.c_str()),
-                                            MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr,
+                                            MA_SOUND_FLAG_NO_SPATIALIZATION, nullptr,
                                             nullptr, sound.get()) == MA_SUCCESS)
                     bank->sounds.emplace(e.path().stem().string(), std::move(sound));
             }
     }
     if (bank && bank->ready) {
         ma_engine_set_volume(&bank->engine, volume);
-        if (on)
-            ma_engine_start(&bank->engine);
-        else
+        if (!on && bank->running) {
+            for (auto &[_, sound] : bank->sounds)
+                ma_sound_stop(sound.get());
             ma_engine_stop(&bank->engine);
+            bank->running = false;
+        }
     }
 }
 void Audio::play(std::string_view name) {
@@ -54,8 +58,23 @@ void Audio::play(std::string_view name) {
     auto it = bank->sounds.find(name);
     if (it == bank->sounds.end())
         return;
+    if (!bank->running) {
+        if (ma_engine_start(&bank->engine) != MA_SUCCESS)
+            return;
+        bank->running = true;
+    }
     ma_sound_seek_to_pcm_frame(it->second.get(), 0);
     ma_sound_start(it->second.get());
+}
+bool Audio::stopIfQuiet() {
+    if (!bank || !bank->running)
+        return false;
+    for (auto &[_, sound] : bank->sounds)
+        if (ma_sound_is_playing(sound.get()))
+            return true;
+    ma_engine_stop(&bank->engine);
+    bank->running = false;
+    return false;
 }
 void Audio::verify(const std::filesystem::path &root) {
     for (auto name : {"alarm", "denied", "error", "expand", "folder", "granted", "info", "keyboard",

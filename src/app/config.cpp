@@ -222,7 +222,11 @@ Assets::Assets(fs::path dir) : root(std::move(dir)) {
             }
             layouts.emplace(e.path().stem().string(), std::move(kb));
         }
-    auto grid = Json::parse(std::ifstream(root / "misc/grid.json"));
+    // Tile boundary polygons drove the old mesh. The point renderer needs only the centres.
+    auto grid = Json::parse(std::ifstream(root / "misc/grid.json"),
+                            [](int depth, Json::parse_event_t event, const Json &) {
+                                return !(depth == 3 && event == Json::parse_event_t::array_start);
+                            });
     constexpr double radians = 3.141592653589793 / 180;
     for (auto &tile : grid.at("tiles")) {
         double lat = tile.at("lat").get<double>() * radians, lon = tile.at("lon").get<double>() * radians;

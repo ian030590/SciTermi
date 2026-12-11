@@ -55,8 +55,8 @@ void applyStyle(const Theme &theme) {
         s.Colors[pair.first] = ImGui::ColorConvertU32ToFloat4(pair.second);
 }
 } // namespace
-Dashboard::Dashboard(GLFWwindow *w, Assets &a, Settings s, Fonts &f)
-    : window(w), assets(a), settings(std::move(s)), fonts(f), monitor([this] {
+Dashboard::Dashboard(GLFWwindow *w, Assets &a, Settings s, Fonts &f, fs::path config)
+    : window(w), assets(a), settings(std::move(s)), configFile(std::move(config)), fonts(f), monitor([this] {
           if (!changed.exchange(true))
               glfwPostEmptyEvent();
       }),
@@ -100,7 +100,7 @@ bool Dashboard::shortcuts() {
     if (key(ImGuiKey_F11)) {
         settings.fullscreen = !settings.fullscreen;
         fullscreen(settings.fullscreen);
-        settings.save();
+        settings.save(configFile);
         return true;
     }
     if (io.KeyCtrl && io.KeyShift && key(ImGuiKey_F6)) {
@@ -125,7 +125,7 @@ bool Dashboard::shortcuts() {
             glfwSetWindowShouldClose(window, true);
     } else if (key(ImGuiKey_K)) {
         settings.hideKeyboard = !settings.hideKeyboard;
-        settings.save();
+        settings.save(configFile);
     } else if (key(ImGuiKey_S))
         requestSettings = true;
     else if (key(ImGuiKey_P))
@@ -199,16 +199,9 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
         ++historyIndex;
     }
     for (auto &t : tabs) {
-        if (t->dirty.exchange(false)) {
-            std::lock_guard lock(t->mutex);
-            if (!t->screen.replies.empty()) {
-                t->pty->write(t->screen.replies);
-                t->screen.replies.clear();
-            }
-            if (t.get() == &tab && time - lastSound > .18) {
-                audio.play("stdout");
-                lastSound = time;
-            }
+        if (t->dirty.exchange(false) && t.get() == &tab && time - lastSound > .18) {
+            audio.play("stdout");
+            lastSound = time;
         }
     }
     if (panelFocus || settingsOpen || processOpen || keyboardOpen)
@@ -264,7 +257,7 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
         c.text(terminal.x + 7, terminal.y + 23, 13, title, th.fg);
         c.d->PopClipRect();
     }
-    terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
+    blinkingCursor = terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
                  {terminal.x + 6, top + 42}, {terminal.w - 12, terminal.h - 48},
                  !settingsOpen && !processOpen && !keyboardOpen && error.empty());
     float lower = split + gap, fileWidth = hide ? size.x - 2 * gap : size.x * .41f - gap;
@@ -401,7 +394,7 @@ void Dashboard::drawSettings() {
         try {
             draft.shellArgs = Json::parse(argsJson).get<std::vector<std::string>>();
             draft.validate();
-            draft.save();
+            draft.save(configFile);
             settings = draft;
             applyStyle(theme());
             fullscreen(settings.fullscreen);

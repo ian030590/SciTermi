@@ -131,7 +131,7 @@ static void mouse(Session &t, int button, int x, int y, bool release) {
         t.pty->write(data);
     }
 }
-void terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVec2 pos, ImVec2 extent,
+bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVec2 pos, ImVec2 extent,
                   bool input) {
     auto &io = ImGui::GetIO();
     auto *d = ImGui::GetWindowDrawList();
@@ -195,11 +195,18 @@ void terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
         if (!t.selected)
             while (end > 0) {
                 auto &last = row[end - 1];
-                if (last.ch != ' ' || last.combining || last.attr.bg >= 0 ||
+                if (last.ch != ' ' || last.mark || last.attr.bg >= 0 ||
                     (last.attr.flags & (Inverse | Underline)))
                     break;
                 --end;
             }
+        if (t.selected && end < w && y >= a.first && y <= b.first) {
+            int l = std::max(end, y == a.first ? a.second : 0);
+            int r = y == b.first ? b.second + 1 : w;
+            if (r > l)
+                d->AddRectFilled({pos.x + l * cw, pos.y + y * size}, {pos.x + r * cw, pos.y + (y + 1) * size},
+                                 colour(theme.selection, theme.selectionAlpha));
+        }
         for (int x = 0; x < end;) {
             auto attr = row[x].attr;
             int fg = resolve(attr.fg, theme.fg, theme), bg = resolve(attr.bg, theme.bg, theme);
@@ -214,12 +221,12 @@ void terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                     utf8(run, cell.ch);
                     ink |= cell.ch != ' ';
                 }
-                if (cell.combining)
-                    utf8(run, cell.combining);
+                if (cell.mark)
+                    utf8(run, cell.combining());
                 // Wide and combining glyphs have font-dependent advances. Anchor the next run to its cell.
-                if (cell.combining || cell.ch > 127 || !cell.ch)
+                if (cell.mark || cell.ch > 127 || !cell.ch)
                     break;
-            } while (x < end && row[x].attr == attr && row[x].ch < 128 && row[x].ch && !row[x].combining);
+            } while (x < end && row[x].attr == attr && row[x].ch < 128 && row[x].ch && !row[x].mark);
             ImVec2 p{pos.x + start * cw, pos.y + y * size}, q{pos.x + x * cw, p.y + size};
             if (bg != theme.bg)
                 d->AddRectFilled(p, q, colour(bg));
@@ -244,7 +251,9 @@ void terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                 d->AddLine({p.x, q.y - 1}, {q.x, q.y - 1}, col);
         }
     }
-    if (s.cursor && !t.offset && !t.ended) {
+    bool showCursor = s.cursor && !t.offset && !t.ended;
+    bool blinking = showCursor && s.cursorBlink;
+    if (showCursor && (!blinking || !(static_cast<uint64_t>(glfwGetTime() * 2) & 1))) {
         ImVec2 p{pos.x + s.x * cw, pos.y + s.y * size};
         if (theme.cursorStyle == "underline")
             p.y += size - 2;
@@ -252,5 +261,6 @@ void terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                          colour(theme.cursor, 155));
     }
     d->PopClipRect();
+    return blinking;
 }
 } // namespace sci

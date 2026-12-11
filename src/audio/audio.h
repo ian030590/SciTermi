@@ -12,6 +12,7 @@ class Audio {
     Audio();
     ~Audio();
     void configure(const std::filesystem::path &, bool on, float volume);
+    bool stopIfQuiet();
     void play(std::string_view name);
     static void verify(const std::filesystem::path &);
 };

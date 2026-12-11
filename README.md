@@ -75,7 +75,7 @@ The ZIP and installer keep `assets/` beside `scitermi.exe`. Keep the directory w
 
 ## Settings
 
-SciTermi creates `settings.json` on first graphical startup. Open Settings, make changes and choose **Save**. Shell, starting directory, arguments and scrollback apply to newly opened tabs. The startup animation setting applies at the next launch.
+SciTermi creates `settings.json` on first graphical startup. Pass `--config <path>` to use a separate settings file for both loading and saving. Open Settings, make changes and choose **Save**. Shell, starting directory, arguments and scrollback apply to newly opened tabs. The startup animation setting applies at the next launch.
 
 | Platform | Location |
 | --- | --- |
@@ -106,7 +106,9 @@ The 21 themes supply panel and terminal colours, cursor styles and globe colours
 
 One reader thread per PTY parses output into a bounded screen model. The main thread draws visible rows and batches adjacent cells that share attributes. A separate sampler publishes immutable system snapshots. The directory listing is reused while its modification time stays the same.
 
-GLFW waits for input, terminal output or the next animation deadline. Vsync and the configured frame caps limit redraws. The globe turns at the idle rate when the terminal is quiet. ImGui builds the font atlas once using the startup display scale. Miniaudio preloads the effects when sound is enabled.
+GLFW waits for input, terminal output or the next animation deadline. Vsync and the configured frame caps limit redraws. The globe turns twice per second, or once when `idleFps` is 1. Unfocused windows redraw at most once per stats interval. Iconified windows stop drawing. ImGui releases the CPU font atlas after uploading it. The audio device stops when the last effect finishes.
+
+The benchmark guide includes the M1 reference measurements, CPU and memory budgets, and commands for macOS and Windows. [Performance measurements](docs/PERFORMANCE.md)
 
 ## Tests and packages
 
