@@ -436,6 +436,8 @@ void Dashboard::drawSettings() {
         settingsOpen = false;
         ImGui::CloseCurrentPopup();
     }
+    ImGui::SameLine(0, 20);
+    ImGui::TextWrapped("SciTermi %s", SCITERMI_VERSION_STRING);
     if (!settingsError.empty())
         ImGui::TextWrapped("%s", settingsError.c_str());
     if (!settingsOpen)

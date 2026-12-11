@@ -38,11 +38,23 @@ jobs:
         shell: bash
         run: |
           args=()
+          label=""
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == *-* ]]; then
+            label=${GITHUB_REF_NAME#*-}
+          fi
           case "$RUNNER_OS" in
             macOS) args+=('-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) ;;
             Windows) args+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DSCITERMI_CONPTY_DIR=build/conpty) ;;
           esac
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DSCITERMI_VERSION_LABEL=$label" "${args[@]}"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            numeric=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt | tr -d '\r')
+            expected="v${numeric}${label:+-$label}"
+            if [[ -z "$numeric" || "$GITHUB_REF_NAME" != "$expected" ]]; then
+              echo "Tag $GITHUB_REF_NAME does not match the configured release tag $expected" >&2
+              exit 1
+            fi
+          fi
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --verbose --output-on-failure
       - name: Asset and PTY selftest
@@ -72,7 +84,8 @@ jobs:
           cmake --install build --prefix "$PWD/build/AppDir/usr"
           curl --fail --location --retry 3 -o build/linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x build/linuxdeploy
-          export OUTPUT="$PWD/out/SciTermi-x86_64.AppImage"
+          version=$(./build/scitermi --version)
+          export OUTPUT="$PWD/out/SciTermi-$version-Linux-x86_64.AppImage"
           cp media/linuxIcons/256x256.png build/scitermi.png
           build/linuxdeploy --appdir build/AppDir --desktop-file packaging/linux/scitermi.desktop --icon-file build/scitermi.png --output appimage
       - uses: actions/upload-artifact@v4
@@ -100,5 +113,13 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          name: SciTermi ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          body: |
+            ${{ contains(github.ref_name, '-alpha') && 'This is an alpha build. ' || '' }}The macOS and Windows binaries are unsigned.
+
+            - **macOS:** Copy SciTermi.app from the DMG to Applications. If Gatekeeper blocks it, right-click the app and choose **Open**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/SciTermi.app` and open it again.
+            - **Windows:** If SmartScreen appears, choose **More info → Run anyway**.
           fail_on_unmatched_files: true
           files: packages/*

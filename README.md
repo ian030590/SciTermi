@@ -1,6 +1,16 @@
 # SciTermi
 
+**Status: alpha.**
+
 SciTermi is a native C++20 terminal and local system monitor. A fullscreen terminal sits between the system instruments and a rotating point globe. The lower deck contains a directory browser and an interactive keyboard. The dashboard reads local operating-system counters. It does not contact a geolocation service or check for updates.
+
+## Install
+
+Download the package for your platform from [GitHub Releases](https://github.com/ian030590/SciTermi/releases). The macOS and Windows binaries are unsigned.
+
+- **macOS** — Open the DMG and copy SciTermi.app to Applications. If Gatekeeper blocks it, right-click the app and choose **Open**. Alternatively, run `xattr -dr com.apple.quarantine /Applications/SciTermi.app` and open it again.
+- **Windows** — Run the installer or extract the ZIP and launch `scitermi.exe`. If SmartScreen appears, choose **More info → Run anyway**.
+- **Linux** — Install the Debian package or make the AppImage executable and launch it.
 
 ## Using the terminal
 

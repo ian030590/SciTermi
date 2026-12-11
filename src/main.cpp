@@ -7,6 +7,7 @@ extern "C" bool sciWindowOccluded(GLFWwindow *window);
 #elif defined(_WIN32)
 #include <windows.h>
 #include <shellapi.h>
+#include <cstdio>
 #endif
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
@@ -76,6 +77,17 @@ static int selftest(Assets &assets) {
 }
 } // namespace sci
 int main(int argc, char **argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+#ifdef _WIN32
+        // A GUI-subsystem executable can start at a prompt without an attached stdout.
+        if (_fileno(stdout) < 0 && AttachConsole(ATTACH_PARENT_PROCESS)) {
+            std::FILE *console;
+            if (freopen_s(&console, "CONOUT$", "w", stdout) != 0)
+                return 1;
+        }
+#endif
+        return (std::cout << SCITERMI_VERSION_STRING << std::endl) ? 0 : 1;
+    }
     std::filesystem::path config;
     if (argc == 3 && std::string_view(argv[1]) == "--config" && *argv[2]) {
 #ifdef _WIN32
@@ -91,7 +103,7 @@ int main(int argc, char **argv) try {
 #endif
         config = std::filesystem::absolute(config);
     } else if (argc != 1 && !(argc == 2 && std::string_view(argv[1]) == "--selftest"))
-        throw std::runtime_error("Usage: scitermi [--config <path> | --selftest]");
+        throw std::runtime_error("Usage: scitermi [--config <path> | --selftest | --version]");
     sci::Assets assets(sci::Assets::locate());
     if (argc == 2 && std::string_view(argv[1]) == "--selftest")
         return sci::selftest(assets);
