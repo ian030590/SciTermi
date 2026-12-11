@@ -2,7 +2,6 @@
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
-#include <tuple>
 
 namespace sci {
 ImU32 colour(int rgb, int a) { return IM_COL32((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, a); }
@@ -19,21 +18,14 @@ static int resolve(int v, int fallback, const Theme &t) {
     auto component = [](int a) { return a ? 55 + a * 40 : 0; };
     return (component(n / 36) << 16) | (component(n / 6 % 6) << 8) | component(n % 6);
 }
-static auto endpoints(const Session &t) {
-    auto a = std::pair(t.anchorY, t.anchorX), b = std::pair(t.focusY, t.focusX);
-    if (a > b)
-        std::swap(a, b);
-    return std::pair(a, b);
-}
 std::string selection(Session &t) {
-    std::lock_guard lock(t.mutex);
-    if (!t.selected)
+    const auto &s = t.view;
+    if (!s.selected())
         return {};
-    auto [a, b] = endpoints(t);
+    auto [a, b] = std::minmax(s.anchor, s.focus);
     std::string out;
-    for (int y = a.first; y <= std::min(b.first, t.screen.rows() - 1); ++y) {
-        auto line = t.screen.text(y, y == a.first ? a.second : 0,
-                                  y == b.first ? b.second + 1 : t.screen.cols(), t.offset);
+    for (int y = a.first; y <= b.first; ++y) {
+        auto line = rowText(s.rows[y], y == a.first ? a.second : 0, y == b.first ? b.second + 1 : s.cols);
         while (!line.empty() && line.back() == ' ')
             line.pop_back();
         if (y != a.first)
@@ -43,12 +35,16 @@ std::string selection(Session &t) {
     return out;
 }
 void paste(Session &t, std::string_view bytes) {
-    std::lock_guard lock(t.mutex);
+    bool bracket;
+    {
+        std::lock_guard lock(t.mutex);
+        bracket = t.screen.bracketPaste;
+    }
     std::string data;
     for (char c : bytes)
         if (c != 27 && c != 0)
             data += c;
-    if (t.screen.bracketPaste)
+    if (bracket)
         t.send("\033[200~" + data + "\033[201~");
     else
         t.send(data);
@@ -56,7 +52,11 @@ void paste(Session &t, std::string_view bytes) {
 bool terminalInput(Session &t, std::span<const KeyEvent> events) {
     if (events.empty())
         return false;
-    std::lock_guard lock(t.mutex);
+    bool appCursor;
+    {
+        std::lock_guard lock(t.mutex);
+        appCursor = t.screen.appCursor;
+    }
     std::string data;
     for (auto event : events) {
         bool ctrl = event.mods & GLFW_MOD_CONTROL, alt = event.mods & GLFW_MOD_ALT,
@@ -99,7 +99,7 @@ bool terminalInput(Session &t, std::span<const KeyEvent> events) {
             if (key == k) {
                 int mod = 1 + int(shift) + 2 * int(alt) + 4 * int(ctrl);
                 data +=
-                    mod == 1 ? (t.screen.appCursor ? "\033O" : "\033[") : ("\033[1;" + std::to_string(mod));
+                    mod == 1 ? (appCursor ? "\033O" : "\033[") : ("\033[1;" + std::to_string(mod));
                 data += ch;
             }
         for (auto [k, seq] : {std::pair{GLFW_KEY_ENTER, "\r"}, {GLFW_KEY_KP_ENTER, "\r"},
@@ -120,7 +120,7 @@ bool terminalInput(Session &t, std::span<const KeyEvent> events) {
     return !data.empty();
 }
 static void mouse(Session &t, int button, int x, int y, bool release) {
-    if (t.screen.sgrMouse)
+    if (t.view.sgrMouse)
         t.pty->write("\033[<" + std::to_string(button) + ";" + std::to_string(x + 1) + ";" +
                      std::to_string(y + 1) + (release ? "m" : "M"));
     else if (x < 223 && y < 223) {
@@ -138,16 +138,13 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
     auto cw = font->CalcTextSizeA(size, 1000, 0, "M").x;
     int w = std::clamp(int(extent.x / cw), 1, 1000), h = std::clamp(int(extent.y / size), 1, 500);
     t.fit(w, h);
-    std::lock_guard guard(t.mutex);
-    auto &s = t.screen;
-    if (t.offset && s.scrollSerial > t.seenScroll)
-        t.offset += int(std::min<uint64_t>(s.scrollSerial - t.seenScroll, s.historySize()));
-    t.seenScroll = s.scrollSerial;
-    t.offset = std::clamp(t.offset, 0, s.historySize());
     bool over = ImGui::IsMouseHoveringRect(pos, {pos.x + extent.x, pos.y + extent.y});
+    bool handleMouse = input && (over || t.dragging || t.mouseCaptured);
+    t.snapshot(handleMouse ? int(io.MouseWheel * 3) : 0, io.KeyShift);
+    auto &s = t.view;
     int mx = int(std::clamp((io.MousePos.x - pos.x) / cw, 0.f, float(w - 1)));
     int my = int(std::clamp((io.MousePos.y - pos.y) / size, 0.f, float(h - 1)));
-    if (input && (over || t.dragging || t.mouseCaptured)) {
+    if (handleMouse) {
         if (s.mouseMode && !io.KeyShift) {
             constexpr int buttons[] = {0, 2, 1};
             int modifiers = 8 * int(io.KeyAlt) + 16 * int(io.KeyCtrl);
@@ -166,20 +163,12 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
             if (io.MouseWheel)
                 mouse(t, (io.MouseWheel > 0 ? 64 : 65) + modifiers, mx, my, false);
         } else {
-            if (io.MouseWheel) {
-                t.offset = std::clamp(t.offset + int(io.MouseWheel * 3), 0, s.historySize());
-                t.selected = false;
-            }
             if (ImGui::IsMouseClicked(0)) {
-                t.anchorX = t.focusX = mx;
-                t.anchorY = t.focusY = my;
+                s.anchor = s.focus = {my, mx};
                 t.dragging = true;
-                t.selected = false;
             }
             if (t.dragging) {
-                t.focusX = mx;
-                t.focusY = my;
-                t.selected = t.anchorX != mx || t.anchorY != my;
+                s.focus = {my, mx};
                 if (!ImGui::IsMouseDown(0))
                     t.dragging = false;
             }
@@ -187,12 +176,13 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
     }
     d->PushClipRect(pos, {pos.x + extent.x, pos.y + extent.y}, true);
     d->AddRectFilled(pos, {pos.x + extent.x, pos.y + extent.y}, colour(theme.bg));
-    auto [a, b] = endpoints(t);
+    auto [a, b] = std::minmax(s.anchor, s.focus);
+    bool selected = s.selected();
     static thread_local std::string run;
     for (int y = 0; y < h; ++y) {
-        const auto &row = s.row(y, t.offset);
+        const auto &row = s.rows[y];
         int end = std::min(w, int(row.size()));
-        if (!t.selected)
+        if (!selected)
             while (end > 0) {
                 auto &last = row[end - 1];
                 if (last.ch != ' ' || last.mark || last.attr.bg >= 0 ||
@@ -200,7 +190,7 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                     break;
                 --end;
             }
-        if (t.selected && end < w && y >= a.first && y <= b.first) {
+        if (selected && end < w && y >= a.first && y <= b.first) {
             int l = std::max(end, y == a.first ? a.second : 0);
             int r = y == b.first ? b.second + 1 : w;
             if (r > l)
@@ -230,7 +220,7 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
             ImVec2 p{pos.x + start * cw, pos.y + y * size}, q{pos.x + x * cw, p.y + size};
             if (bg != theme.bg)
                 d->AddRectFilled(p, q, colour(bg));
-            if (t.selected && y >= a.first && y <= b.first) {
+            if (selected && y >= a.first && y <= b.first) {
                 int l = std::max(start, y == a.first ? a.second : 0),
                     r = std::min(x, y == b.first ? b.second + 1 : w);
                 if (r > l)
@@ -251,7 +241,7 @@ bool terminalView(Session &t, const Theme &theme, ImFont *font, float size, ImVe
                 d->AddLine({p.x, q.y - 1}, {q.x, q.y - 1}, col);
         }
     }
-    bool showCursor = s.cursor && !t.offset && !t.ended;
+    bool showCursor = s.cursor && !s.offset && !t.ended;
     bool blinking = showCursor && s.cursorBlink;
     if (showCursor && (!blinking || !(static_cast<uint64_t>(glfwGetTime() * 2) & 1))) {
         ImVec2 p{pos.x + s.x * cw, pos.y + s.y * size};

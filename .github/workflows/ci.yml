@@ -31,13 +31,16 @@ jobs:
         run: |
           if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y }
           "${env:ProgramFiles(x86)}\NSIS" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Stage verified ConPTY for x64
+        if: runner.os == 'Windows'
+        run: python packaging/windows/prepare_conpty.py build/conpty
       - name: Configure
         shell: bash
         run: |
           args=()
           case "$RUNNER_OS" in
             macOS) args+=('-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0) ;;
-            Windows) args+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded) ;;
+            Windows) args+=(-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DSCITERMI_CONPTY_DIR=build/conpty) ;;
           esac
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${args[@]}"
       - run: cmake --build build --parallel
@@ -49,7 +52,8 @@ jobs:
             macOS) archs=$(lipo -archs build/SciTermi.app/Contents/MacOS/SciTermi)
                    for arch in arm64 x86_64; do [[ " $archs " == *" $arch "* ]]; done
                    build/SciTermi.app/Contents/MacOS/SciTermi --selftest ;;
-            Windows) ./build/scitermi.exe --selftest ;;
+            Windows) ./build/scitermi.exe --selftest | tee build/conpty-selftest.log
+                     grep -Fq 'ConPTY provider: bundled conpty.dll / OpenConsole.exe' build/conpty-selftest.log ;;
             Linux) ./build/scitermi --selftest ;;
           esac
       - name: Smoke test the X11 window

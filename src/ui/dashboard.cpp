@@ -247,9 +247,11 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
             }
         }
     }
+    blinkingCursor = terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
+                 {terminal.x + 6, top + 42}, {terminal.w - 12, terminal.h - 48},
+                 !settingsOpen && !processOpen && !keyboardOpen && error.empty());
     {
-        std::lock_guard lock(tab.mutex);
-        auto title = tab.screen.title;
+        std::string_view title = tab.view.title;
         if (title.empty())
             title = tab.ended ? "Shell exited" : "Shell";
         c.d->PushClipRect({terminal.x + 6, terminal.y + 22}, {terminal.x + terminal.w - 6, terminal.y + 41},
@@ -257,9 +259,6 @@ void Dashboard::frame(std::span<const KeyEvent> input) {
         c.text(terminal.x + 7, terminal.y + 23, 13, title, th.fg);
         c.d->PopClipRect();
     }
-    blinkingCursor = terminalView(tab, th, th.codeFont ? fonts.code : fonts.mono, settings.termFontSize,
-                 {terminal.x + 6, top + 42}, {terminal.w - 12, terminal.h - 48},
-                 !settingsOpen && !processOpen && !keyboardOpen && error.empty());
     float lower = split + gap, fileWidth = hide ? size.x - 2 * gap : size.x * .41f - gap;
     if (focus)
         fileWidth = side - gap;

@@ -65,16 +65,27 @@ const Row &Screen::row(int n, int offset) const {
     int index = n - std::clamp(offset, 0, historySize());
     return index < 0 ? history[(oldest + history.size() + index) % history.size()] : lines.at(index);
 }
+std::span<const Cell> Screen::rowContent(int n, int offset) const {
+    int index = n - std::clamp(offset, 0, historySize());
+    if (index >= 0) {
+        const auto &line = lines.at(index);
+        return {line.data(), line.used};
+    }
+    const auto &stored = row(n, offset);
+    return {stored.data(), std::min(stored.size(), size_t(width))};
+}
 std::string Screen::text(int n, int from, int to, int offset) const {
+    return rowText(row(n, offset), from, std::min(width, to));
+}
+std::string rowText(const Row &r, int from, int to) {
     std::string result;
-    const auto &r = row(n, offset);
-    for (int i = std::max(0, from); i < std::min({width, to, int(r.size())}); ++i) {
+    for (int i = std::max(0, from); i < std::min(to, int(r.size())); ++i) {
         if (r[i].ch)
             utf8(result, r[i].ch);
         if (r[i].mark)
             utf8(result, r[i].combining());
     }
-    int padding = std::min(width, to) - std::max({0, from, int(r.size())});
+    int padding = to - std::max({0, from, int(r.size())});
     if (padding > 0)
         result.append(padding, ' ');
     return result;

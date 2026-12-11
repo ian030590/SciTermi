@@ -45,6 +45,7 @@ static int selftest(Assets &assets) {
               << std::flush;
     Launch launch;
 #ifdef _WIN32
+    std::cout << "ConPTY provider: " << Pty::conptyProvider() << std::endl;
     launch.shell = "cmd.exe";
     launch.args = {"/d", "/c", "echo", "ok"};
 #else
@@ -53,22 +54,22 @@ static int selftest(Assets &assets) {
 #endif
     std::mutex mutex;
     std::condition_variable wake;
-    bool received = false;
-    Screen screen;
-    auto pty = Pty::open(
-        launch,
-        [&](auto bytes) {
-            std::lock_guard guard(mutex);
-            screen.feed(bytes);
-            for (int i = 0; i < screen.rows(); ++i)
-                if (screen.text(i, 0, screen.cols()).find("ok") != std::string::npos)
-                    received = true;
-            wake.notify_one();
-        },
-        [] {});
+    Session session(launch, 5, [&] {
+        std::lock_guard guard(mutex);
+        wake.notify_one();
+    });
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     std::unique_lock lock(mutex);
-    if (!wake.wait_for(lock, std::chrono::seconds(5), [&] { return received; }))
-        throw std::runtime_error("PTY selftest timed out waiting for echo");
+    for (;;) {
+        session.dirty = false;
+        session.snapshot(0, false);
+        if (std::any_of(session.view.rows.begin(), session.view.rows.end(), [&](const Row &row) {
+                return rowText(row, 0, session.view.cols).find("ok") != std::string::npos;
+            }))
+            break;
+        if (!wake.wait_until(lock, deadline, [&] { return session.dirty.load(); }))
+            throw std::runtime_error("PTY selftest timed out waiting for echo");
+    }
     std::cout << "PTY echo reached screen model\n";
     return 0;
 }
@@ -190,7 +191,7 @@ int main(int argc, char **argv) try {
         io.Fonts->ClearTexData();
         io.Fonts->ClearInputData();
         sci::Dashboard app(window, assets, settings, fonts, config);
-        double previous = -100, nextVisual = 0;
+        double previous = -100, nextVisual = 0, nextOutputFrame = 0;
         while (!glfwWindowShouldClose(window)) {
             glfwPollEvents();
             if (glfwWindowShouldClose(window))
@@ -215,10 +216,9 @@ int main(int argc, char **argv) try {
             double now = glfwGetTime();
             double deadline = previous + app.statsInterval();
             if (input.focused) {
-                bool active = input.dirty || app.changed.load() || app.animating();
                 deadline = previous + 1. / app.fps();
-                if (!active)
-                    deadline = std::max(deadline, nextVisual);
+                if (!input.dirty && !app.animating())
+                    deadline = std::max(deadline, app.changed.load() ? nextOutputFrame : nextVisual);
             }
             if (now < deadline) {
                 glfwWaitEventsTimeout(deadline - now);
@@ -255,6 +255,12 @@ int main(int argc, char **argv) try {
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             glfwSwapBuffers(window);
+            double presented = glfwGetTime();
+            double frameTime = presented - previous;
+            // Give the reader time when another update arrives during an over-budget frame.
+            nextOutputFrame = app.changed.load() && frameTime > 1. / app.fps()
+                                  ? presented + std::min(frameTime, .1)
+                                  : 0;
         }
     }
     ImGui_ImplOpenGL3_Shutdown();

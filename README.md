@@ -62,6 +62,8 @@ For a universal build, configure a fresh build directory with `-DCMAKE_OSX_ARCHI
 
 Use an x64 Native Tools Command Prompt for Visual Studio 2022, a recent Windows SDK, CMake and Ninja. ConPTY requires Windows 10 version 1809 or later. Install NSIS to build the installer.
 
+Official Windows packages include Microsoft's ConPTY redistributable. A local build uses the Windows system ConPTY by default. To build with the packaged version, run `python packaging/windows/prepare_conpty.py build/conpty` before configuring and add `-DSCITERMI_CONPTY_DIR=build/conpty` to the CMake command. The Windows selftest prints the selected provider.
+
 ```bat
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 cmake --build build --parallel
@@ -124,6 +126,7 @@ SciTermi is a C++ rewrite of eDEX-UI by Gabriel “Squared” Saillard. The term
 | --- | --- |
 | GLFW | zlib |
 | Dear ImGui | MIT |
+| Microsoft Windows Console ConPTY (`conpty.dll` and `OpenConsole.exe`) | MIT, © Microsoft Corporation. Windows packages include the notices under `licenses/ConPTY/`. |
 | nlohmann/json | MIT |
 | miniaudio | MIT-0 or public domain |
 | Rajdhani Light and Medium by Indian Type Foundry | [SIL Open Font License](assets/fonts/OFL-Rajdhani.txt) |

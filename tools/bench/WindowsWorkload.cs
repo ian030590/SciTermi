@@ -39,6 +39,8 @@ class WindowsWorkload {
             WaitFor("go", 90);
             Write("phase", "idle");
             Thread.Sleep(25000);
+            Write("phase", "flood-ready");
+            WaitFor("go-flood", 45);
             Write("phase", "flood");
             var timer = Stopwatch.StartNew();
             using (var writer = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false), 65536)) {

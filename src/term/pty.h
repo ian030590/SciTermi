@@ -9,6 +9,9 @@
 namespace sci {
 struct Launch {
     std::string shell;
+#ifdef _WIN32
+    static const char *conptyProvider();
+#endif
     std::vector<std::string> args;
     std::filesystem::path cwd;
     int cols = 80, rows = 24;

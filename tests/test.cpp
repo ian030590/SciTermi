@@ -77,6 +77,12 @@ int main(int argc, char **argv) try {
     CHECK(!ascii.cursorBlink);
     Screen compact(40, 2, 2);
     compact.feed("X\xcc\x81\xef\xb8\x8f\033[48;2;255;255;255m \033[0m\r\nB\r\n");
+    auto visible = compact.rowContent(0, 1);
+    Row captured(visible.begin(), visible.end());
+    CHECK(captured.size() == 2 && captured[1].attr.bg == (direct | 0xffffff));
+    CHECK(rowText(captured, 0, 4) == "X\xef\xb8\x8f   ");
+    CHECK(compact.rowContent(0, 0).size() == 1 && compact.rowContent(1, 0).empty());
+    CHECK(rowText(captured, 3, 5) == "  ");
     CHECK(compact.row(0, 1).size() == 2 && compact.row(0, 1)[0].combining() == 0xfe0f);
     CHECK(compact.row(0, 1)[1].attr.bg == (direct | 0xffffff));
     CHECK(compact.text(0, 2, 5, 1) == "   ");

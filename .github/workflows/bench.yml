@@ -18,9 +18,11 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      - name: Stage verified ConPTY for x64
+        run: python packaging/windows/prepare_conpty.py build/conpty
       - name: Build Release
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DSCITERMI_CONPTY_DIR=build/conpty
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build build --parallel
       - name: Prepare portable Windows Terminal and software OpenGL

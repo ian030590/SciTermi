@@ -98,7 +98,7 @@ class UnixPty final : public Pty {
         fcntl(master, F_SETFD, FD_CLOEXEC);
         fcntl(master, F_SETFL, O_NONBLOCK);
         reader = std::thread([this, out = std::move(output), done = std::move(done)] {
-            char buffer[16384];
+            char buffer[65536];
             std::string pending;
             size_t pos = 0;
             while (!stopping) {

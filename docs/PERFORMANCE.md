@@ -1,25 +1,25 @@
 # Terminal performance
 
-## macOS desktop reference and budgets
+## Current macOS results
 
 The reference run used an unlocked Apple M1 Mac mini with 8 GB of RAM and a 1920 × 1080 display. SciTermi ran fullscreen in Release with default dashboard settings, sound and 5,000 lines of scrollback. One terminal session ran the workload. An earlier run was discarded because the screen was locked and the compositor occluded the windows.
 
 | Scenario | Terminal.app 2.14 | SciTermi | Limit for this run | Result |
 |---|---:|---:|---:|---|
-| Focused idle CPU (%) | 1.77 | 0.93 | 2.00 | PASS |
-| Unfocused idle CPU (%) | — | 0.74 | 1.00 | PASS |
-| Iconified idle CPU (%) | — | 0.27 | 0.50 | PASS |
-| Interactive `top -s 1` CPU (%) | 0.29 | 1.41 | 3.00 | PASS |
-| Three-million-line flood (s) | 4.61 | 4.55 | 5.07 | PASS |
-| Flood CPU (%) | 85.75 | 69.10 | 100.00 | PASS |
-| Idle footprint (MiB) | 149.06 | 79.77 | 80.00 | PASS |
-| After-flood footprint (MiB) | 208.00 | 82.77 | 125.00 | PASS |
+| Focused idle CPU (%) | 0.00 | 1.06 | 2.00 | PASS |
+| Unfocused idle CPU (%) | — | 0.67 | 1.00 | PASS |
+| Iconified idle CPU (%) | — | 0.31 | 0.50 | PASS |
+| Interactive `top -s 1` CPU (%) | 0.26 | 1.38 | 3.00 | PASS |
+| Three-million-line flood (s) | 4.23 | 4.55 | 4.65 | PASS |
+| Flood CPU (%) | 81.25 | 69.73 | 100.00 | PASS |
+| Idle footprint (MiB) | 227.66 | 79.83 | 80.00 | PASS |
+| After-flood footprint (MiB) | 277.11 | 83.02 | 125.00 | PASS |
 
-CPU is the phase mean as a percentage of one core. The focused limit allows 0.23 percentage points above Terminal.app's focused idle with a blinking cursor. The 1.00% unfocused limit keeps a visible dashboard below that focused reference. The 0.50% iconified limit covers the sampler while drawing is suspended. The 3.00% TUI limit allows 2.71 points above Terminal.app for rendering the terminal and instruments together. Flood time may exceed the paired Terminal.app time by up to 10% to accommodate run-to-run noise. The flood CPU limit is one core.
+CPU is the phase mean as a percentage of one core. The 2.00% focused and 1.00% unfocused limits account for the live dashboard and were set against an earlier unlocked Terminal.app focused reading of 1.77%. The 0.50% iconified limit covers the sampler while drawing is suspended. The 3.00% TUI limit covers terminal and dashboard updates together. Flood time may exceed the paired Terminal.app time by up to 10% to accommodate run-to-run noise. The flood CPU limit is one core.
 
-Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 144.53 MiB before the workload. The additional footprint was approximately 4.53 MiB idle and 63.47 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
+Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 223.27 MiB before this workload. Its additional footprint was approximately 4.39 MiB idle and 53.84 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
 
-These measurements predate the unfocused redraw change below. The 0.74% result exceeded the previous 0.50% unfocused limit. A rerun of the revised build in the development sandbox found zero active displays, so its desktop CPU cost still needs an unlocked run.
+This unlocked run includes the unfocused redraw change and predates the PTY batching and terminal snapshot changes.
 
 ## Headless component measurements
 
@@ -40,6 +40,7 @@ The storage measurement sums retained vector capacity times cell size. Row descr
 - The event loop wakes for input, PTY output, stats and visible animations. The globe updates at most twice per second, projects the front-facing points once per turn increment and reserves the rectangles in one batch. A terminal requesting a blinking cursor gets a half-second blink deadline. The PTY reader sends terminal status replies even while rendering is suspended. Focused input and boot animations retain the active frame cap. A visible unfocused window coalesces changes and swaps at most once per stats interval. Drawing stops while iconified or, on macOS, while unfocused and fully occluded. Stats sampling continues.
 - The 2D framebuffer requests double buffering with zero depth, stencil and multisample bits. The app frees font input data and the CPU-side atlas pixels after GPU upload. The globe loader discards the source polygon boundaries. The sound bank keeps encoded WAV data, decodes during playback and stops the device when the final effect ends.
 - Scrollback recycles row slots and stores content through the last non-default cell. It retains styled blanks, wide-character continuations and combining marks. Printable ASCII runs are written in batches, and the POSIX reader drains available output before polling again. On macOS, CPU and resident memory for accessible processes still update every stats sample. Power information and names for processes with restricted access refresh every five seconds.
+- Both PTY readers batch available output into 64 KiB buffers. The UI copies the visible rows and cursor into a per-tab snapshot under the screen mutex. It draws glyphs and copies selected text from that snapshot after releasing the lock. Output arriving during a slow frame can share a later redraw.
 
 ## Reproduce on macOS
 
@@ -71,9 +72,32 @@ To run locally in PowerShell 7.2 or newer, extract the portable Windows Terminal
 ./tools/bench/bench_windows.ps1 -WindowsTerminal 'C:\Bench\Terminal\WindowsTerminal.exe' -SciTermi 'build\scitermi.exe'
 ```
 
-### Windows results
+### Windows results before the ConPTY and rendering changes
 
-Pending the next hosted benchmark run.
+The `windows-latest` VM had no GPU. Windows Terminal used WARP, and SciTermi used Mesa llvmpipe for its fullscreen dashboard. CPU includes all cores used by each process tree. The memory columns give the phase mean and sampled peak.
+
+| Client | Phase | Mean CPU (%) | Private MiB, mean / peak | Working set MiB, mean / peak | Flood (s) |
+|---|---|---:|---:|---:|---:|
+| Windows Terminal | idle | 4.95 | 35.4 / 35.4 | 108.6 / 108.7 | — |
+| Windows Terminal | flood | 244.28 | 47.7 / 47.7 | 121.1 / 121.1 | 1.37 |
+| Windows Terminal | after | 5.75 | 47.3 / 47.3 | 120.8 / 120.8 | — |
+| Windows Terminal | top | 5.10 | 47.8 / 47.9 | 121.9 / 122.0 | — |
+| SciTermi | idle | 17.47 | 89.5 / 89.5 | 114.0 / 114.0 | — |
+| SciTermi | flood | 281.62 | 96.1 / 96.1 | 120.6 / 120.6 | 22.89 |
+| SciTermi | after | 17.15 | 95.7 / 95.8 | 120.5 / 120.5 | — |
+| SciTermi | top | 28.42 | 96.0 / 96.0 | 121.3 / 121.4 | — |
+
+### Windows budgets
+
+Each manual run compares SciTermi with Windows Terminal on the same VM. The flood allowance covers the additional terminal parsing and concurrent dashboard drawing. The CPU and memory allowances cover the live instruments and software OpenGL renderer. Private memory limits use the **sampled peak** for each phase. The harness compares unrounded values and publishes its summary and samples even when a budget fails.
+
+| Metric | Maximum relative to Windows Terminal | Before |
+|---|---:|---:|
+| Flood wall time | 1.5× | 16.71× FAIL |
+| Flood private memory | 3× | 2.01× PASS |
+| Idle CPU | 4× | 3.53× PASS |
+| Top CPU | 4× | 5.57× FAIL |
+| Idle private memory | 3× | 2.53× PASS |
 
 ## Headless CI gate
 

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,6 +25,7 @@ struct Cell {
 };
 static_assert(sizeof(Cell) <= 12);
 using Row = std::vector<Cell>;
+std::string rowText(const Row &, int from, int to);
 void utf8(std::string &out, char32_t ch);
 
 class Screen {
@@ -32,6 +34,7 @@ class Screen {
     void resize(int cols, int rows);
     void feed(std::string_view bytes);
     const Row &row(int y, int offset = 0) const;
+    std::span<const Cell> rowContent(int y, int offset) const;
     std::string text(int y, int from, int to, int offset = 0) const;
     size_t historyCellBytes() const;
     int cols() const { return width; }

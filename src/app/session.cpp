@@ -1,4 +1,5 @@
 #include "session.h"
+#include <algorithm>
 namespace sci {
 Session::Session(const Launch &launch, int history, const std::function<void()> &wake)
     : screen(launch.cols, launch.rows, history), directory(launch.cwd) {
@@ -8,6 +9,7 @@ Session::Session(const Launch &launch, int history, const std::function<void()> 
             {
                 std::lock_guard guard(mutex);
                 screen.feed(bytes);
+                snapshotDirty = true;
                 flushReplies();
             }
             if (!dirty.exchange(true))
@@ -40,7 +42,7 @@ void Session::send(std::string_view s) {
     if (ended)
         return;
     offset = 0;
-    selected = false;
+    view.clearSelection();
     pty->write(s);
 }
 void Session::fit(int w, int h) {
@@ -49,8 +51,39 @@ void Session::fit(int w, int h) {
         if (screen.cols() == w && screen.rows() == h)
             return;
         screen.resize(w, h);
-        selected = false;
+        snapshotDirty = true;
+        dragging = false;
+        view.clearSelection();
     }
     pty->resize(w, h);
+}
+void Session::snapshot(int wheelLines, bool localMouse) {
+    std::lock_guard guard(mutex);
+    int history = screen.historySize();
+    if (offset && screen.scrollSerial > seenScroll)
+        offset += int(std::min<uint64_t>(screen.scrollSerial - seenScroll, history));
+    seenScroll = screen.scrollSerial;
+    offset = std::clamp(offset, 0, history);
+    if (wheelLines && (localMouse || !screen.mouseMode)) {
+        offset = std::clamp(offset + wheelLines, 0, history);
+        view.clearSelection();
+    }
+    if (!snapshotDirty && offset == view.offset)
+        return;
+    view.rows.resize(screen.rows());
+    for (int y = 0; y < screen.rows(); ++y) {
+        auto cells = screen.rowContent(y, offset);
+        view.rows[y].assign(cells.begin(), cells.end());
+    }
+    view.cols = screen.cols();
+    view.title = screen.title;
+    view.x = screen.x;
+    view.y = screen.y;
+    view.cursor = screen.cursor;
+    view.cursorBlink = screen.cursorBlink;
+    view.sgrMouse = screen.sgrMouse;
+    view.mouseMode = screen.mouseMode;
+    view.offset = offset;
+    snapshotDirty = false;
 }
 } // namespace sci

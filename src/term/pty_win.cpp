@@ -4,12 +4,14 @@
 #include <algorithm>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <system_error>
 #include <utility>
 
 namespace sci {
 namespace {
+constexpr DWORD outputBufferSize = 64 * 1024;
 struct Handle {
     HANDLE h = nullptr;
     ~Handle() { reset(); }
@@ -25,12 +27,53 @@ void check(BOOL ok, const char *operation) {
         throw std::system_error(GetLastError(), std::system_category(), operation);
 }
 std::wstring wide(const std::string &text) { return std::filesystem::u8path(text).wstring(); }
+struct ConptyApi {
+    decltype(&CreatePseudoConsole) create = &CreatePseudoConsole;
+    decltype(&ResizePseudoConsole) resize = &ResizePseudoConsole;
+    decltype(&ClosePseudoConsole) close = &ClosePseudoConsole;
+    HMODULE module = nullptr;
+
+    ConptyApi() {
+        std::wstring exe(32768, L'\0');
+        auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+        check(n && n < exe.size(), "locate SciTermi executable");
+        exe.resize(n);
+        auto dir = std::filesystem::path(exe).parent_path();
+        auto dll = dir / L"conpty.dll";
+        if (!std::filesystem::exists(dll))
+            return;
+        if (!std::filesystem::is_regular_file(dir / L"OpenConsole.exe"))
+            throw std::runtime_error("Missing OpenConsole.exe beside conpty.dll");
+        auto lib = LoadLibraryW(dll.c_str());
+        check(lib != nullptr, "load app-local conpty.dll");
+        auto resolve = [lib](const char *prefixed, const char *plain) {
+            auto proc = GetProcAddress(lib, prefixed);
+            return proc ? proc : GetProcAddress(lib, plain);
+        };
+        create = reinterpret_cast<decltype(create)>(resolve("ConptyCreatePseudoConsole", "CreatePseudoConsole"));
+        resize = reinterpret_cast<decltype(resize)>(resolve("ConptyResizePseudoConsole", "ResizePseudoConsole"));
+        close = reinterpret_cast<decltype(close)>(resolve("ConptyClosePseudoConsole", "ClosePseudoConsole"));
+        if (!create || !resize || !close) {
+            FreeLibrary(lib);
+            throw std::runtime_error("Missing pseudoconsole exports in app-local conpty.dll");
+        }
+        module = lib;
+    }
+    ~ConptyApi() {
+        if (module)
+            FreeLibrary(module);
+    }
+};
+const ConptyApi &conpty() {
+    static const ConptyApi api;
+    return api;
+}
 struct Console {
     HPCON value = nullptr;
     ~Console() { reset(); }
     void reset() {
         if (value)
-            ClosePseudoConsole(std::exchange(value, nullptr));
+            conpty().close(std::exchange(value, nullptr));
     }
 };
 class WindowsPty final : public Pty {
@@ -50,9 +93,9 @@ class WindowsPty final : public Pty {
         check(shutdown.h != nullptr, "shutdown event");
         Handle readInput, writeOutput;
         check(CreatePipe(&readInput.h, &input.h, nullptr, 0), "input pipe");
-        check(CreatePipe(&output.h, &writeOutput.h, nullptr, 0), "output pipe");
+        check(CreatePipe(&output.h, &writeOutput.h, nullptr, outputBufferSize), "output pipe");
         COORD size{SHORT(l.cols), SHORT(l.rows)};
-        auto hr = CreatePseudoConsole(size, readInput.h, writeOutput.h, 0, &console.value);
+        auto hr = conpty().create(size, readInput.h, writeOutput.h, 0, &console.value);
         if (FAILED(hr))
             throw std::system_error(hr, std::system_category(), "CreatePseudoConsole");
         readInput.reset();
@@ -103,10 +146,19 @@ class WindowsPty final : public Pty {
         id = pi.dwProcessId;
         CloseHandle(pi.hThread);
         reader = std::thread([this, out = std::move(out), done = std::move(done)] {
-            char data[16384];
-            DWORD n;
-            while (ReadFile(output.h, data, sizeof(data), &n, nullptr) && n)
-                out({data, n});
+            char data[outputBufferSize];
+            for (;;) {
+                DWORD used = 0, count = 0, available = 0;
+                do {
+                    if (!ReadFile(output.h, data + used, outputBufferSize - used, &count, nullptr) || !count)
+                        break;
+                    used += count;
+                } while (used < outputBufferSize &&
+                         PeekNamedPipe(output.h, nullptr, 0, nullptr, &available, nullptr) && available);
+                if (!used)
+                    break;
+                out({data, used});
+            }
             done();
         });
         writer = std::thread([this] {
@@ -157,7 +209,7 @@ class WindowsPty final : public Pty {
     void resize(int w, int h) override {
         std::lock_guard guard(consoleLock);
         if (console.value)
-            ResizePseudoConsole(console.value, {SHORT(w), SHORT(h)});
+            conpty().resize(console.value, {SHORT(w), SHORT(h)});
     }
     void write(std::string_view s) override {
         {
@@ -169,6 +221,9 @@ class WindowsPty final : public Pty {
     int pid() const override { return static_cast<int>(id); }
 };
 } // namespace
+const char *Pty::conptyProvider() {
+    return conpty().module ? "bundled conpty.dll / OpenConsole.exe" : "system kernel32.dll";
+}
 std::unique_ptr<Pty> Pty::open(const Launch &l, Output out, std::function<void()> done) {
     return std::make_unique<WindowsPty>(l, std::move(out), std::move(done));
 }

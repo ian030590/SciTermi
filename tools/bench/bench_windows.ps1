@@ -95,9 +95,11 @@ function Write-TreeDiagnostic($dir, $name, $launcherId, $clientId, $workId, $own
 }
 
 # Keep handles for exited descendants so their final CPU time survives between samples.
-function Get-TreeSample($clientId, $tracked) {
-    $processes = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)
-    $members = Get-TreeIds $processes $clientId
+function Get-TreeSample($clientId, $tracked, $discover = $true) {
+    $members = if ($discover) {
+        $processes = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name)
+        Get-TreeIds $processes $clientId
+    }
     foreach ($id in $members) {
         if (!$tracked.ContainsKey($id)) {
             $proc = Get-Process -Id $id -ErrorAction SilentlyContinue
@@ -186,15 +188,20 @@ function Measure-Client($name, $exe) {
         Write-Host "$name GUI=$clientId host=$hostId workload=$workId window-owner=$ownerId"
         Start-Sleep -Seconds 5
         $previous = Get-TreeSample $clientId $tracked
-        $phase = 'ready'
+        $nextDiscovery = $timer.Elapsed.TotalSeconds + 1
+        $last = $phase = 'ready'
         New-Item -Type File -Path (Join-Path $dir go) | Out-Null
         do {
-            Start-Sleep -Milliseconds 750
+            # WT can finish the flood between two ordinary process-tree samples.
+            $fast = $last -in 'flood-ready','flood'
+            Start-Sleep -Milliseconds $(if ($fast) { 125 } else { 750 })
             if ($reason = Read-Marker $dir error) { throw $reason }
             if ($timer.Elapsed.TotalSeconds -gt $TimeoutSeconds) { throw "$name workload timed out ($TimeoutSeconds s)" }
             $first = Read-Marker $dir phase
             if ($gui.HasExited) { throw "$name GUI PID $clientId exited during sampling" }
-            $sample = Get-TreeSample $clientId $tracked
+            $discover = !$fast -or $timer.Elapsed.TotalSeconds -ge $nextDiscovery
+            $sample = Get-TreeSample $clientId $tracked $discover
+            if ($discover) { $nextDiscovery = $timer.Elapsed.TotalSeconds + 1 }
             $last = Read-Marker $dir phase
             $seconds = $sample.Time - $previous.Time
             if ($phase -in 'idle','flood','after','top' -and $first -eq $phase -and $last -eq $phase) {
@@ -202,9 +209,12 @@ function Measure-Client($name, $exe) {
                     cpu=100*($sample.CpuSeconds-$previous.CpuSeconds)/$seconds
                     private_bytes=$sample.Private; working_set_bytes=$sample.WorkingSet})
             }
-            $phase = $last
+            if ($last -eq 'flood-ready' -and !(Test-Path -LiteralPath (Join-Path $dir go-flood))) {
+                New-Item -Type File -Path (Join-Path $dir go-flood) | Out-Null
+            }
+            $phase = if ($first -eq $last) { $last } else { '' }
             $previous = $sample
-        } until ($phase -eq 'done')
+        } until ($last -eq 'done')
         foreach ($required in 'idle','flood','after','top') {
             if ($samples.phase -notcontains $required) { throw "$name has no complete $required sample" }
         }
@@ -248,19 +258,25 @@ $results = @()
 $table = @('| Client | Phase | Mean CPU % (one core) | Mean / peak private MiB | Mean / peak working set MiB | Flood s |',
            '|---|---|---:|---:|---:|---:|')
 $errorsByClient = @()
+$completed = @{}
 foreach ($pair in @(@('WindowsTerminal', $WindowsTerminal), @('SciTermi', $SciTermi))) {
     try {
         $result = Measure-Client $pair[0] $pair[1]
+        $metrics = @{flood_seconds=$result.flood_seconds}
         foreach ($phase in 'idle','flood','after','top') {
             $rows = @($result.samples | Where-Object phase -eq $phase)
             $cpuTime = ($rows | ForEach-Object { $_.cpu * $_.seconds } | Measure-Object -Sum).Sum
             $cpu = $cpuTime / ($rows | Measure-Object seconds -Sum).Sum
             $priv = $rows | Measure-Object private_bytes -Average -Maximum
             $ws = $rows | Measure-Object working_set_bytes -Average -Maximum
+            $metrics["${phase}_cpu"] = $cpu
+            $metrics["${phase}_peak_private_mib"] = $priv.Maximum / 1MB
             $wall = if ($phase -eq 'flood') { '{0:N2}' -f $result.flood_seconds } else { '—' }
             $table += '| {0} | {1} | {2:N2} | {3:N1} / {4:N1} | {5:N1} / {6:N1} | {7} |' -f
                 $pair[0],$phase,$cpu,($priv.Average/1MB),($priv.Maximum/1MB),($ws.Average/1MB),($ws.Maximum/1MB),$wall
         }
+        $result.metrics = $metrics
+        $completed[$result.client] = $result
         $results += $result
     } catch {
         $message = "$($pair[0]): $($_.Exception.Message)"
@@ -268,6 +284,30 @@ foreach ($pair in @(@('WindowsTerminal', $WindowsTerminal), @('SciTermi', $SciTe
         $errorsByClient += $message
         $results += @{client=$pair[0]; error=$_.Exception.Message}
     }
+}
+$failedBudgets = @()
+if ($completed.Count -eq 2) {
+    $checks = foreach ($budget in @(
+        @('Flood wall time (s)', 'flood_seconds', 1.5),
+        @('Flood peak private (MiB)', 'flood_peak_private_mib', 3),
+        @('Idle CPU (%)', 'idle_cpu', 4),
+        @('Top CPU (%)', 'top_cpu', 4),
+        @('Idle peak private (MiB)', 'idle_peak_private_mib', 3)
+    )) {
+        $label, $key, $factor = $budget
+        $reference = $completed.WindowsTerminal.metrics[$key]
+        $actual = $completed.SciTermi.metrics[$key]
+        $limit = $reference * $factor
+        [pscustomobject]@{metric=$label; wt=$reference; scitermi=$actual; factor=$factor
+            limit=$limit; result=$(if ($actual -le $limit) { 'PASS' } else { 'FAIL' })}
+    }
+    $completed.SciTermi.budgets = $checks
+    $table += '', '| Budget | Windows Terminal | SciTermi | WT multiplier | Limit | Result |', '|---|---:|---:|---:|---:|---|'
+    foreach ($check in $checks) {
+        $table += '| {0} | {1:N2} | {2:N2} | {3}× | {4:N2} | {5} |' -f
+            $check.metric,$check.wt,$check.scitermi,$check.factor,$check.limit,$check.result
+    }
+    $failedBudgets = @($checks | Where-Object result -eq 'FAIL' | ForEach-Object metric)
 }
 if ($errorsByClient.Count) {
     $table += ''
@@ -277,3 +317,4 @@ ConvertTo-Json -InputObject $results -Depth 8 | Set-Content (Join-Path $root res
 $table | Set-Content (Join-Path $root results.md)
 $table | Write-Output
 if ($errorsByClient.Count) { throw ($errorsByClient -join [Environment]::NewLine) }
+if ($failedBudgets.Count) { throw "Windows performance budgets exceeded: $($failedBudgets -join ', ')" }

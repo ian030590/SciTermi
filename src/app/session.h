@@ -3,24 +3,38 @@
 #include "term/screen.h"
 #include <atomic>
 #include <mutex>
+#include <utility>
 
 namespace sci {
+struct TerminalSnapshot {
+    std::vector<Row> rows;
+    std::string title;
+    int cols = 0, x = 0, y = 0, offset = 0, mouseMode = 0;
+    bool cursor = false, cursorBlink = false, sgrMouse = false;
+    // Selection belongs to the displayed rows. Both endpoints are (row, column).
+    std::pair<int, int> anchor{}, focus{};
+    bool selected() const { return anchor != focus; }
+    void clearSelection() { anchor = focus; }
+};
+
 struct Session {
     explicit Session(const Launch &, int scrollback, const std::function<void()> &wake);
     ~Session();
     void send(std::string_view);
     void fit(int cols, int rows);
+    void snapshot(int wheelLines, bool localMouse);
+    TerminalSnapshot view;
     std::mutex mutex;
     Screen screen;
     std::atomic_bool dirty = true, ended = false;
     std::filesystem::path directory;
     uint64_t seenScroll = 0;
     int offset = 0, fileOffset = 0;
-    bool selected = false, dragging = false, mouseCaptured = false;
-    int anchorX = 0, anchorY = 0, focusX = 0, focusY = 0;
+    bool dragging = false, mouseCaptured = false;
     std::unique_ptr<Pty> pty;
 
   private:
+    bool snapshotDirty = true;
     void flushReplies();
 };
 } // namespace sci
