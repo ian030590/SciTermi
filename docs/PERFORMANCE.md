@@ -2,24 +2,26 @@
 
 ## Current macOS results
 
-The reference run used an unlocked Apple M1 Mac mini with 8 GB of RAM and a 1920 × 1080 display. SciTermi ran fullscreen in Release with default dashboard settings, sound and 5,000 lines of scrollback. One terminal session ran the workload. An earlier run was discarded because the screen was locked and the compositor occluded the windows.
+The table shows the second run (`20261211-170610`) on an unlocked Apple M1 Mac mini with 8 GB of RAM and a 1920 × 1080 display. SciTermi ran fullscreen in Release with default dashboard settings, sound and 5,000 lines of scrollback. One terminal session ran the workload.
 
 | Scenario | Terminal.app 2.14 | SciTermi | Limit for this run | Result |
 |---|---:|---:|---:|---|
-| Focused idle CPU (%) | 0.48 | 1.04 | 2.00 | PASS |
-| Unfocused idle CPU (%) | — | 0.64 | 1.00 | PASS |
-| Iconified idle CPU (%) | — | 0.31 | 0.50 | PASS |
-| Interactive `top -s 1` CPU (%) | 0.25 | 1.49 | 3.00 | PASS |
-| Three-million-line flood (s) | 4.26 | 4.53 | 4.68 | PASS |
-| Flood CPU (%) | 81.30 | 68.83 | 100.00 | PASS |
-| Idle footprint (MiB) | 351.84 | 79.63 | 80.00 | PASS |
-| After-flood footprint (MiB) | 407.11 | 82.64 | 125.00 | PASS |
+| Focused idle CPU (%) | 0.00 | 1.09 | 2.00 | PASS |
+| Unfocused idle CPU (%) | — | 0.58 | 1.00 | PASS |
+| Iconified idle CPU (%) | — | 0.27 | 0.50 | PASS |
+| Interactive `top -s 1` CPU (%) | 0.28 | 1.21 | 3.00 | PASS |
+| Three-million-line flood (s) | 4.25 | 4.54 | 4.68 | PASS |
+| Flood CPU (%) | 81.75 | 68.65 | 100.00 | PASS |
+| Idle footprint (MiB) | 293.97 | 75.36 | 80.00 | PASS |
+| After-flood footprint (MiB) | 294.25 | 78.63 | 125.00 | PASS |
+
+All three consecutive runs passed every budget, with flood wall times of 4.56/4.54/4.51 s for SciTermi and 4.16/4.25/4.22 s for Terminal.app in run order.
 
 CPU is the phase mean as a percentage of one core. The 2.00% focused and 1.00% unfocused limits account for the live dashboard and were set against an earlier unlocked Terminal.app focused reading of 1.77%. The 0.50% iconified limit covers the sampler while drawing is suspended. The 3.00% TUI limit covers terminal and dashboard updates together. Flood time may exceed the paired Terminal.app time by up to 10% to accommodate run-to-run noise. The flood CPU limit is one core.
 
-Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 347.66 MiB before this workload. The benchmark window added approximately 4.2 MiB at idle and 59 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
+Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 290.80 MiB before this workload. Its footprint rose 3.17 MiB above baseline at idle and 3.45 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
 
-The measured build includes PTY batching, terminal snapshots, the unfocused redraw change, the 20 Hz flood frame cap and the retained framebuffer.
+The measured build used commit `db59f24` plus the benchmark window-cleanup change. It includes PTY batching, terminal snapshots, the unfocused redraw change, the 20 Hz flood frame cap and the retained framebuffer.
 
 ## Headless component measurements
 
@@ -44,7 +46,7 @@ The storage measurement sums retained vector capacity times cell size. Row descr
 
 ## Reproduce on macOS
 
-Run from a graphical login session and keep the screen unlocked. Keep other Terminal.app windows idle and leave focus control to the harness through completion. The script wakes the display, opens a generated `.command` file with LaunchServices and starts SciTermi with a dedicated `--config` file. It records Terminal.app's shared PID, baseline CPU and footprint before opening the workload. Raw samples include that shared process's other windows.
+Run from a graphical login session and keep the screen unlocked. Keep other Terminal.app windows idle and leave focus control to the harness through completion. The script wakes the display, opens a generated `.command` file with LaunchServices and starts SciTermi with a dedicated `--config` file. It records Terminal.app's shared PID, baseline CPU and footprint before opening the workload. Raw samples include that shared process's other windows. The script closes the Terminal.app window it opens and quits Terminal.app only if it started the app.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

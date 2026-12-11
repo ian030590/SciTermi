@@ -1,4 +1,5 @@
 import argparse
+from contextlib import suppress
 import ctypes
 import json
 import os
@@ -118,21 +119,42 @@ def measure(binary, out):
     term.mkdir()
     pid = terminal_pid()
     existing = bool(pid)
-    if not pid:
-        subprocess.run(["open", "-a", "Terminal"], check=True, timeout=10)
-        pid = wait_for(terminal_pid, "Terminal.app")
-    baseline = {"already_running": existing, "pid": pid, **top_sample(pid),
-                "footprint_mib": footprint(pid, term, "baseline")}
-    wrapper = term / "workload.command"
-    wrapper.write_text("#!/bin/bash\nexec " + shlex.join([str(workload), str(term)]) + "\n")
-    wrapper.chmod(0o700)
-    subprocess.run(["open", "-a", "Terminal", str(wrapper)], check=True, timeout=10)
     try:
-        terminal = benchmark(pid, term, lambda: front_pid() == pid)
-    finally:
-        (term / "release").touch()
+        if not pid:
+            subprocess.run(["open", "-a", "Terminal"], check=True, timeout=10)
+            pid = wait_for(terminal_pid, "Terminal.app")
+        baseline = {"already_running": existing, "pid": pid, **top_sample(pid),
+                    "footprint_mib": footprint(pid, term, "baseline")}
+        wrapper = term / "workload.command"
+        wrapper.write_text(rf'''#!/bin/bash
+T=$(tty)
+{shlex.join([str(workload), str(term)])}
+status=$?
+(
+    sleep 0.5
+    osascript -e 'if application "Terminal" is running then' \
+        -e "tell application \"Terminal\" to close (every window whose tty of selected tab is \"$T\")" \
+        -e 'end if' || true
+) >/dev/null 2>&1 &
+disown
+exit "$status"
+''')
+        wrapper.chmod(0o700)
+        try:
+            subprocess.run(["open", "-a", "Terminal", str(wrapper)], check=True, timeout=10)
+            terminal = benchmark(pid, term, lambda: front_pid() == pid)
+        finally:
+            (term / "release").touch()
 
-    result = {"terminal_baseline": baseline, "Terminal": terminal}
+        return {"terminal_baseline": baseline, "Terminal": terminal, **measure_scitermi(binary, out, workload)}
+    finally:
+        if not existing:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(["osascript", "-e", 'tell application "Terminal" to quit'], capture_output=True, timeout=10)
+
+
+def measure_scitermi(binary, out, workload):
+    result = {}
     for keep in (False, True):
         run = out / ("Unfocused" if keep else "SciTermi")
         run.mkdir()
