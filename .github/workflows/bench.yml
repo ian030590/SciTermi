@@ -32,15 +32,10 @@ jobs:
           Write-Host $compile
           Write-Host $link
           if ($compile -notmatch '[-/]O2\b' -or $compile -notmatch '[-/]GL\b' -or
-              $compile -notmatch '[-/]DNDEBUG\b' -or $compile -match '[-/]RTC\w*\b' -or
+              $compile -notmatch '[-/]MT\b' -or $compile -match '[-/](?:MTd|MDd?)\b' -or
+              $compile -notmatch '[-/]D\s*"?NDEBUG\b' -or $compile -match '[-/]D\s*"?_DEBUG\b' -or
+              $compile -match '[-/][DU]\s*"?_ITERATOR_DEBUG_LEVEL\b' -or $compile -match '[-/]RTC\w*\b' -or
               $link -notmatch '[-/]LTCG\b') { throw "Unexpected scitermi Release flags" }
-          Set-Location build
-          '#include <vector>', 'static_assert(_ITERATOR_DEBUG_LEVEL == 0, "iterator debugging enabled");' |
-            Set-Content -Encoding ascii check-iterators.h
-          Set-Content -Encoding ascii check-iterators.cmd "@$compile"
-          $env:_CL_ = "$env:_CL_ /FIcheck-iterators.h /Focheck-iterators.obj"
-          cmd.exe /d /c check-iterators.cmd
-          if ($LASTEXITCODE) { throw "Release iterator-level check failed" }
       - name: Prepare portable Windows Terminal and software OpenGL
         run: |
           $ErrorActionPreference = 'Stop'
