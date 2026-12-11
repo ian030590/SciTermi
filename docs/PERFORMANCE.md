@@ -1,6 +1,6 @@
 # Terminal performance
 
-## Current macOS results
+## macOS results before the flood frame cap
 
 The reference run used an unlocked Apple M1 Mac mini with 8 GB of RAM and a 1920 × 1080 display. SciTermi ran fullscreen in Release with default dashboard settings, sound and 5,000 lines of scrollback. One terminal session ran the workload. An earlier run was discarded because the screen was locked and the compositor occluded the windows.
 
@@ -19,7 +19,7 @@ CPU is the phase mean as a percentage of one core. The 2.00% focused and 1.00% u
 
 Terminal.app already had other windows open. Its shared process measured 0.00% CPU and 289.39 MiB before this workload. Its additional footprint was approximately 4.45 MiB idle and 55.80 MiB after the flood. SciTermi's 80 and 125 MiB limits apply to its entire process, since a ratio to Terminal.app's shared footprint would depend on the other windows.
 
-This unlocked run includes PTY batching, terminal snapshots and the unfocused redraw change.
+This unlocked run includes PTY batching, terminal snapshots and the unfocused redraw change. The macOS measurements predate the 20 Hz flood frame cap and retained framebuffer. A repeat run with both changes is pending.
 
 ## Headless component measurements
 
@@ -72,6 +72,31 @@ To run locally in PowerShell 7.2 or newer, extract the portable Windows Terminal
 ./tools/bench/bench_windows.ps1 -WindowsTerminal 'C:\Bench\Terminal\WindowsTerminal.exe' -SciTermi 'build\scitermi.exe'
 ```
 
+### Current Windows results with the flood frame cap
+
+SciTermi passed all five budgets on the GPU-less Windows runner. Its three-million-line flood took 22.89 s initially, 2.03 s with bundled ConPTY, and 1.17 s with the 20 Hz flood frame cap and retained framebuffer. Windows Terminal took 1.39 s in the latest run. [GitHub Actions benchmark run 48712127629](https://github.com/ian030590/SciTermi/actions/runs/48712127629)
+
+| Client | Phase | Mean CPU (% of one core) | Private MiB, mean / peak | Working set MiB, mean / peak | Flood (s) |
+|---|---|---:|---:|---:|---:|
+| Windows Terminal | idle | 4.78 | 35.4 / 35.4 | 108.6 / 108.7 | — |
+| Windows Terminal | flood | 231.89 | 47.5 / 47.6 | 120.9 / 121.0 | 1.39 |
+| Windows Terminal | after | 4.74 | 47.3 / 47.3 | 120.7 / 120.7 | — |
+| Windows Terminal | top | 5.32 | 47.8 / 47.8 | 121.8 / 121.9 | — |
+| SciTermi | idle | 5.92 | 95.6 / 95.6 | 122.5 / 122.5 | — |
+| SciTermi | flood | 147.50 | 98.3 / 105.4 | 124.8 / 132.5 | 1.17 |
+| SciTermi | after | 7.05 | 94.5 / 94.6 | 121.2 / 121.2 | — |
+| SciTermi | top | 11.76 | 95.9 / 96.1 | 123.1 / 123.4 | — |
+
+| Metric | SciTermi | Limit for this run | Result |
+|---|---:|---:|---|
+| Flood wall time (s) | 1.17 | 2.09 | PASS |
+| Flood peak private memory (MiB) | 105.4 | 142.9 | PASS |
+| Idle CPU (%) | 5.92 | 19.11 | PASS |
+| Top CPU (%) | 11.76 | 21.26 | PASS |
+| Idle peak private memory (MiB) | 95.6 | 106.3 | PASS |
+
+During sustained output, SciTermi retains the dashboard in an RGBA8 framebuffer (7.9 MiB at 1920 × 1080) and redraws the terminal interior between clock, globe and stats ticks. Input requests a full frame at the configured frame rate. The cap expires within 100 ms of the last qualifying burst, and the next full frame releases the framebuffer.
+
 ### Windows results before the ConPTY and rendering changes
 
 The `windows-latest` VM had no GPU. Windows Terminal used WARP, and SciTermi used Mesa llvmpipe for its fullscreen dashboard. CPU includes all cores used by each process tree. The memory columns give the phase mean and sampled peak.
@@ -110,8 +135,6 @@ On the four-vCPU runner, the selftest selected the bundled `conpty.dll` and `Ope
 | Idle CPU | 4.76% | 12.72% | PASS |
 | Top CPU | 5.98% | 16.49% | PASS |
 | Idle private memory | 35.3 MiB | 95.5 MiB | PASS |
-
-These measurements precede the 20 Hz output cap. During sustained output, SciTermi retains the dashboard in an RGBA8 framebuffer (7.9 MiB at 1920 × 1080) and redraws the terminal interior between clock, globe and stats ticks. Input requests a full frame at the configured frame rate. The cap expires within 100 ms of the last qualifying burst, and the next full frame releases the framebuffer. The next Windows run will measure the effect with Mesa's default thread count.
 
 ## Headless CI gate
 
